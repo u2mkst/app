@@ -110,8 +110,36 @@ public class MainActivity extends AppCompatActivity {
     // 태블릿 메모리를 생각해서 동시에 열 수 있는 탭 수를 제한한다.
     private static final int MAX_TABS = 6;
 
-    // 어떤 사이트를 열 수 있는지 판정 (허용 목록은 2단계에서 서버 설정으로 갱신)
+    // 어떤 사이트를 열 수 있는지 판정. 허용 목록은 마스터 화면에서 정한 값을 서버에서 받아 갱신한다(TabletSitesSync).
     private final SiteAccessPolicy sitePolicy = new SiteAccessPolicy();
+    private static final long SITES_REFRESH_MS = 10 * 60 * 1000;
+    private static final long SITES_RESUME_REFRESH_MS = 2 * 60 * 1000;
+    private long lastSitesSyncAt = 0;
+    private final Handler sitesHandler = new Handler(Looper.getMainLooper());
+    private final Runnable sitesRunnable = new Runnable() {
+        @Override
+        public void run() {
+            refreshAllowedSites();
+            sitesHandler.postDelayed(this, SITES_REFRESH_MS);
+        }
+    };
+
+    // 📶 인터넷이 안 되거나 느릴 때 하얀 화면으로 두지 않기 위한 장치들
+    // - 진행이 STALL_TIMEOUT_MS 동안 멈춘 채 절반도 못 불러왔으면 오류 화면으로 넘긴다.
+    // - 오류 화면이 떠 있는 탭은 NETWORK_RETRY_MS마다(그리고 연결이 돌아오는 즉시) 저절로 다시 불러온다.
+    private static final long STALL_TIMEOUT_MS = 15 * 1000;
+    private static final long NETWORK_RETRY_MS = 10 * 1000;
+    private final Handler stallHandler = new Handler(Looper.getMainLooper());
+    private final Handler networkRetryHandler = new Handler(Looper.getMainLooper());
+    private final Runnable networkRetryRunnable = new Runnable() {
+        @Override
+        public void run() {
+            retryNetworkErrorTabs();
+            networkRetryHandler.postDelayed(this, NETWORK_RETRY_MS);
+        }
+    };
+    /** 마지막 불러오기가 연결 문제로 실패했는가(와이파이만 붙고 인터넷이 안 되는 경우를 상태 아이콘에 반영). */
+    private boolean internetReachable = true;
     private final List<BrowserTab> tabs = new ArrayList<>();
     private BrowserTab currentTab;
     // 우리 사이트에만 열어주는 앱 연동 브릿지(로그인 정보 전달 등)와, 모든 사이트에 열어주는 이어폰 확인 전용 브릿지
@@ -341,6 +369,8 @@ public class MainActivity extends AppCompatActivity {
             // 새로 시작하는 경우)에는 화면 꺼짐 브로드캐스트가 못 잡으므로, 매 콜드 스타트마다
             // 한 번 더 세션을 정리해서 이전 사용자로 자동 로그인되는 일을 막는다.
             executeSessionClear();
+            // 🌐 마지막으로 받아 둔 허용 사이트 목록을 먼저 적용하고(인터넷이 없어도 유지), 최신 목록을 받아 온다.
+            TabletSitesSync.loadCached(this, sitePolicy);
             openTab(START_URL);
 
             // ⬅️ 시스템 뒤로가기 — 현재 탭의 이전 페이지로만 이동한다. 더 갈 곳이 없어도 앱은 종료되지
@@ -358,6 +388,8 @@ public class MainActivity extends AppCompatActivity {
 
             registerSystemReceivers();
             registerNetworkCallback();
+            sitesHandler.post(sitesRunnable);
+            networkRetryHandler.postDelayed(networkRetryRunnable, NETWORK_RETRY_MS);
 
         } catch (Exception e) {
             showEmergencyDiagnosticScreen(e);
@@ -586,6 +618,7 @@ public class MainActivity extends AppCompatActivity {
         int index = tabs.indexOf(tab);
         if (index < 0) return;
         tabs.remove(tab);
+        cancelStallTimer(tab);
         if (tab.tabView != null) tabContainer.removeView(tab.tabView);
         destroyTabWebView(tab);
 
@@ -757,15 +790,82 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showNetworkErrorPage(BrowserTab tab, String failedUrl) {
+        cancelStallTimer(tab);
+        boolean noNetwork = !hasNetwork();
+
+        // 사용자가 "다시 시도"를 눌렀는데 또 실패했다면, 아무 일도 없던 것처럼 보이지 않게 알려 준다.
+        if (tab.retrying) {
+            tab.retrying = false;
+            Toast.makeText(this, noNetwork ? "아직 인터넷에 연결되지 않았어요." : "아직 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
+                    Toast.LENGTH_SHORT).show();
+        }
+
         tab.showingNetworkError = true;
+        tab.loading = false;
         tab.url = failedUrl;
-        String icon = "<svg class='icon' viewBox='0 0 24 24'>" +
-                "<path fill='#8B95A1' fill-opacity='0.4' d='M1,14L5,14L5,20L1,20Z M7,10L11,10L11,20L7,20Z M13,6L17,6L17,20L13,20Z M19,2L23,2L23,20L19,20Z'/>" +
-                "<path stroke='#191F28' stroke-width='2.2' stroke-linecap='round' d='M2,21L22,3'/>" +
-                "</svg>";
-        String html = pageShell(icon, "네트워크 연결 실패", "네트워크 상태를 확인한 뒤<br>다시 시도해 주세요", "",
-                failedUrl, "다시 시도");
+
+        String icon = "<svg class='icon' viewBox='0 0 24 24' fill='none' stroke='#004BBF' stroke-width='2' " +
+                "stroke-linecap='round' stroke-linejoin='round'>" +
+                "<path d='M2 2l20 20'/><path d='M8.5 16.5a5 5 0 0 1 7 0'/><path d='M2 8.8a15 15 0 0 1 4.2-2.6'/>" +
+                "<path d='M10.7 5.1A15 15 0 0 1 22 8.8'/><path d='M5 12.9a10 10 0 0 1 5.2-2.7'/>" +
+                "<path d='M13.9 10.4A10 10 0 0 1 19 12.9'/><path d='M12 20h.01'/></svg>";
+        boolean offline = noNetwork || !internetReachable;
+        String title = offline ? "인터넷에 연결되어 있지 않아요" : "페이지를 불러오지 못했어요";
+        String message = offline
+                ? "와이파이 연결을 확인해 주세요.<br>연결이 돌아오면 자동으로 다시 불러와요."
+                : "연결이 느리거나 사이트가 응답하지 않아요.<br>잠시 후 자동으로 다시 시도해요.";
+        String host = SiteAccessPolicy.hostOf(failedUrl);
+        String html = pageShell(icon, title, message, host == null ? "" : host, failedUrl, "다시 시도");
         tab.webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+        if (tab == currentTab) updateLoadingUi();
+    }
+
+    // 와이파이 등 네트워크 자체가 있는가 (인터넷이 실제로 되는지는 별개 — 그건 internetReachable로 따로 본다).
+    private boolean hasNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            NetworkCapabilities caps = cm != null ? cm.getNetworkCapabilities(cm.getActiveNetwork()) : null;
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Exception e) {
+            return true; // 알 수 없으면 있는 것으로 보고 시도해 본다
+        }
+    }
+
+    // 로딩이 멈췄을 때 하얀 화면으로 두지 않는다: 진행이 STALL_TIMEOUT_MS 동안 없고 절반도 못 불러왔다면 오류 화면으로 넘긴다.
+    private void armStallTimer(BrowserTab tab) {
+        cancelStallTimer(tab);
+        tab.stallRunnable = () -> {
+            tab.stallRunnable = null;
+            if (!tabs.contains(tab) || !tab.loading || tab.progress >= 50 || tab.blocked || tab.showingNetworkError) return;
+            String url = tab.url;
+            if (url == null || url.isEmpty() || BrowserTab.isInternalPageUrl(url)) return;
+            Log.w(TAG, "⏱️ 로딩 멈춤 — 오류 화면으로 전환: " + SiteAccessPolicy.hostOf(url));
+            tab.webView.stopLoading();
+            if (internetReachable) { internetReachable = false; updateNetworkStatusIcon(); }
+            showNetworkErrorPage(tab, url);
+        };
+        stallHandler.postDelayed(tab.stallRunnable, STALL_TIMEOUT_MS);
+    }
+
+    private void cancelStallTimer(BrowserTab tab) {
+        if (tab.stallRunnable != null) {
+            stallHandler.removeCallbacks(tab.stallRunnable);
+            tab.stallRunnable = null;
+        }
+    }
+
+    // 오류 화면이 떠 있는 탭을 다시 불러온다(연결이 돌아왔을 때, 그리고 주기적으로).
+    private void retryNetworkErrorTabs() {
+        if (!hasNetwork()) return;
+        for (BrowserTab tab : new ArrayList<>(tabs)) {
+            if (tab.showingNetworkError && !tab.loading) reloadTab(tab);
+        }
+    }
+
+    // 허용 사이트 목록을 서버에서 새로 받는다(실패하면 지금 목록 유지).
+    private void refreshAllowedSites() {
+        lastSitesSyncAt = System.currentTimeMillis();
+        TabletSitesSync.refreshAsync(this, sitePolicy);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -814,6 +914,8 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 tab.progress = newProgress;
+                // 진행이 계속되는 동안에는 멈춤 판정을 미룬다.
+                if (newProgress < 100 && tab.loading) armStallTimer(tab);
                 if (tab == currentTab) updateLoadingUi();
             }
 
@@ -863,6 +965,8 @@ public class MainActivity extends AppCompatActivity {
                     return true;
                 }
 
+                // 오류 화면의 "다시 시도" 버튼으로 온 이동이면, 또 실패했을 때 알려 주려고 표시해 둔다.
+                if (tab.showingNetworkError) tab.retrying = true;
                 navigate(tab, url);
                 return true;
             }
@@ -899,6 +1003,11 @@ public class MainActivity extends AppCompatActivity {
 
                 if (request.isForMainFrame()) {
                     Log.w(TAG, "⚠️ 네트워크 끊김 감지: " + error.getDescription());
+                    cancelStallTimer(tab);
+                    int code = error.getErrorCode();
+                    boolean connectivity = code == WebViewClient.ERROR_HOST_LOOKUP || code == WebViewClient.ERROR_CONNECT
+                            || code == WebViewClient.ERROR_TIMEOUT || code == WebViewClient.ERROR_IO;
+                    if (connectivity && internetReachable) { internetReachable = false; updateNetworkStatusIcon(); }
 
                     String failedUrl = request.getUrl() != null ? request.getUrl().toString() : START_URL;
 
@@ -919,6 +1028,7 @@ public class MainActivity extends AppCompatActivity {
                 tab.loading = true;
                 tab.progress = 0;
                 if (!BrowserTab.isInternalPageUrl(url)) {
+                    armStallTimer(tab);
                     // 🔒 뒤로가기 기록, 서버 리다이렉트 등 어떤 경로로 왔든 허용 목록 밖이면 여기서도 막는다.
                     if (!sitePolicy.isAllowed(url)) {
                         view.stopLoading();
@@ -949,6 +1059,7 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
 
+                cancelStallTimer(tab);
                 tab.loading = false;
                 tab.progress = 100;
                 if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
@@ -958,7 +1069,9 @@ public class MainActivity extends AppCompatActivity {
                 // 직접 그린 안내 화면(차단/네트워크 오류)은 내용이 로드된 것으로 치지 않는다.
                 if (!BrowserTab.isInternalPageUrl(url)) {
                     tab.showingNetworkError = false;
+                    tab.retrying = false;
                     tab.loadedOnce = true;
+                    if (!internetReachable) { internetReachable = true; updateNetworkStatusIcon(); }
                 }
                 if (tab == currentTab) {
                     updateNavButtons();
@@ -1034,6 +1147,9 @@ public class MainActivity extends AppCompatActivity {
 
         // 🔒 [추가] 앱 고정 모드(Lock Task) 자동 요청
         requestAppPinning();
+
+        // 화면이 다시 켜졌을 때 허용 사이트 목록이 오래됐으면 바로 새로 받는다.
+        if (System.currentTimeMillis() - lastSitesSyncAt > SITES_RESUME_REFRESH_MS) refreshAllowedSites();
 
         if (isPendingScreenOffLogout) {
             isPendingScreenOffLogout = false;
@@ -1170,6 +1286,15 @@ public class MainActivity extends AppCompatActivity {
                     public void onLost(Network network) {
                         runOnUiThread(MainActivity.this::updateNetworkStatusIcon);
                     }
+
+                    // 같은 와이파이에 붙어 있다가 인터넷이 다시 되기 시작한 경우(공유기 복구 등)에는 onAvailable이 안 오므로 여기서 잡는다.
+                    @Override
+                    public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                        runOnUiThread(() -> {
+                            updateNetworkStatusIcon();
+                            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) retryNetworkErrorTabs();
+                        });
+                    }
                 };
                 cm.registerNetworkCallback(request, networkCallback);
             }
@@ -1228,7 +1353,7 @@ public class MainActivity extends AppCompatActivity {
             Log.e(TAG, "네트워크 상태 확인 실패: " + e.getMessage());
         }
 
-        if (!hasInternet) {
+        if (!hasInternet || !internetReachable) {
             ivNetworkStatus.setImageResource(R.drawable.ic_network_disconnected);
             return;
         }
@@ -1978,5 +2103,8 @@ public class MainActivity extends AppCompatActivity {
 
         if (clockRunnable != null) clockHandler.removeCallbacks(clockRunnable);
         watchdogHandler.removeCallbacks(watchdogRunnable);
+        sitesHandler.removeCallbacks(sitesRunnable);
+        networkRetryHandler.removeCallbacks(networkRetryRunnable);
+        stallHandler.removeCallbacksAndMessages(null);
     }
 }

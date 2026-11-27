@@ -23,6 +23,10 @@ final class BrowserTab {
     boolean blocked = false;
     boolean showingNetworkError = false;
     boolean loadedOnce = false;
+    /** 사용자가 오류 화면의 "다시 시도"를 눌러 다시 불러오는 중. 또 실패하면 알려 준다(자동 재시도에는 해당 없음). */
+    boolean retrying = false;
+    /** 로딩이 멈춘 채 오래 진행이 없을 때 오류 화면으로 넘기는 타이머. */
+    Runnable stallRunnable = null;
 
     BrowserTab(WebView webView) {
         this.webView = webView;
