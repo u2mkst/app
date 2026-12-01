@@ -104,6 +104,7 @@ public class MainActivity extends AppCompatActivity {
     // 📶 얇은 상단 상태 바 (시각 / 배터리 / 네트워크 / 종료)
     private TextView tvClock;
     private TextView tvBattery;
+    private TextView tvPolicy;
     private ImageView ivBattery;
     private ImageView ivNetworkStatus;
     private ImageView ivQuit;
@@ -224,6 +225,7 @@ public class MainActivity extends AppCompatActivity {
             homeFloatingButton = findViewById(R.id.btnHome);
             tvClock = findViewById(R.id.tvClock);
             tvBattery = findViewById(R.id.tvBattery);
+            tvPolicy = findViewById(R.id.tvPolicy);
             ivBattery = findViewById(R.id.ivBattery);
             ivNetworkStatus = findViewById(R.id.ivNetworkStatus);
             ivQuit = findViewById(R.id.ivQuit);
@@ -280,6 +282,11 @@ public class MainActivity extends AppCompatActivity {
             watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_CHECK_INTERVAL_MS);
 
             updateBatteryStatusText();
+
+            // 📜 이용약관 및 개인정보 처리방침 — 웹사이트와 동일한 최신 정책 페이지를 연다.
+            if (tvPolicy != null) {
+                tvPolicy.setOnClickListener(v -> showPolicyDialog());
+            }
 
             // ⛔ 상단 상태 바 종료 버튼 — 관리자 비밀번호 확인 후 앱 종료
             if (ivQuit != null) {
@@ -937,6 +944,25 @@ public class MainActivity extends AppCompatActivity {
             Log.e(TAG, "Wi-Fi 재연결 실패: " + e.getMessage());
             Toast.makeText(this, "Wi-Fi 재연결에 실패했습니다.", Toast.LENGTH_SHORT).show();
         }
+    }
+
+
+    // 📜 서비스 정책은 웹과 앱에서 동일한 공개 페이지를 사용한다.
+    private void showPolicyDialog() {
+        final String[] labels = {"이용약관", "개인정보 처리방침"};
+        final String[] urls = {
+                "https://u2mkst.github.io/home/terms.html",
+                "https://u2mkst.github.io/home/privacy.html"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("서비스 정책")
+                .setItems(labels, (dialog, which) -> {
+                    if (webView != null && which >= 0 && which < urls.length) {
+                        webView.loadUrl(urls[which]);
+                    }
+                })
+                .setNegativeButton("닫기", null)
+                .show();
     }
 
     // 🔵 블루투스도 네트워크와 같은 이유로 시스템 설정 대신 앱 안에서 상태를 보여준다.
