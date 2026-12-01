@@ -106,6 +106,20 @@
                 android:contentDescription="블루투스 상태"
                 app:tint="@color/kp_icon" />
 
+            <TextView
+                android:id="@+id/tvPolicy"
+                android:layout_width="42dp"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:text="정책"
+                android:textColor="@color/kp_icon"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:contentDescription="이용약관 및 개인정보 처리방침" />
+
             <ImageView
                 android:id="@+id/ivQuit"
                 android:layout_width="40dp"
