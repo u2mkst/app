@@ -10,7 +10,7 @@ jobs:
   build-test-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout test branch
+      - name: Checkout selected branch
         uses: actions/checkout@v4
 
       - name: Set up JDK 21

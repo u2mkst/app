@@ -33,6 +33,7 @@ import android.os.Process;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -103,6 +104,7 @@ public class MainActivity extends AppCompatActivity {
     // 📶 얇은 상단 상태 바 (시각 / 배터리 / 네트워크 / 종료)
     private TextView tvClock;
     private TextView tvBattery;
+    private TextView tvPolicy;
     private ImageView ivBattery;
     private ImageView ivNetworkStatus;
     private ImageView ivQuit;
@@ -111,15 +113,6 @@ public class MainActivity extends AppCompatActivity {
     private final Handler clockHandler = new Handler(Looper.getMainLooper());
     private Runnable clockRunnable;
 
-    // ⏱️ 오늘 공부(접속) 시간 — 상태 바 시계와 같은 1초 틱에 얹어서 올린다.
-    // 기기를 재시작해도 그날 누적 시간이 이어지도록 SharedPreferences에 주기적으로 저장하고,
-    // 날짜가 바뀌면(자정) 0부터 다시 센다.
-    private TextView tvStudyTime;
-    private static final String STUDY_PREFS = "study_timer";
-    private static final String STUDY_KEY_SECONDS = "seconds_today";
-    private static final String STUDY_KEY_DATE = "date";
-    private long studySecondsToday = 0;
-    private String studyDateKey = "";
 
     private final ActivityResultLauncher<String> bluetoothPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
@@ -174,7 +167,9 @@ public class MainActivity extends AppCompatActivity {
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> checkAndRequestHomeApp());
 
     // 자동 로그인 계정 저장 변수
-    private String savedU2mId = "";
+    private volatile String reportOwner = "";
+    private volatile String reportPayload = "";
+    private volatile String savedU2mId = "";
     private String savedPhone = "";
     private String savedMathflatPw = "";
     private String savedStudentPhone = "";
@@ -232,23 +227,18 @@ public class MainActivity extends AppCompatActivity {
             homeFloatingButton = findViewById(R.id.btnHome);
             tvClock = findViewById(R.id.tvClock);
             tvBattery = findViewById(R.id.tvBattery);
+            tvPolicy = findViewById(R.id.tvPolicy);
             ivBattery = findViewById(R.id.ivBattery);
             ivNetworkStatus = findViewById(R.id.ivNetworkStatus);
             ivQuit = findViewById(R.id.ivQuit);
             ivQrScan = findViewById(R.id.ivQrScan);
             ivBluetooth = findViewById(R.id.ivBluetooth);
-            tvStudyTime = findViewById(R.id.tvStudyTime);
 
             if (webView == null) {
                 throw new NullPointerException("❌ [XML 매칭 실패] activity_main.xml에 'webView' ID가 존재하지 않습니다.");
             }
 
-            // ⏱️ 오늘 공부(접속) 시간 — 기기를 재시작했어도 오늘 쌓인 만큼 이어서 보이도록
-            // 저장된 값을 먼저 불러온다. 날짜가 바뀌었으면(어제 값이 남아있으면) 0부터 시작.
-            loadStudyTimeForToday();
-
-            // 🕒 상단 상태 바 왼쪽 — 학원 이름 · 오늘 날짜(요일) · 시각을 한 줄로,
-            // 그 옆엔 오늘 공부(접속) 시간을 실시간(1초마다)으로 같이 갱신한다.
+            // 상단 상태 바의 날짜와 시각을 실시간으로 갱신한다.
             if (tvClock != null) {
                 clockRunnable = new Runnable() {
                     private final java.text.SimpleDateFormat dateFormat =
@@ -261,10 +251,6 @@ public class MainActivity extends AppCompatActivity {
                     public void run() {
                         java.util.Date now = new java.util.Date();
                         tvClock.setText("K&P · " + dateFormat.format(now) + " " + timeFormat.format(now));
-                        tickStudyTime();
-                        // 매초 쓰기는 배터리/플래시에 부담이라, 10초마다만 디스크에 저장한다
-                        // (재시작으로 최대 10초치 정도만 손실될 수 있음 — 실시간 표시엔 영향 없음).
-                        if (++tickCount % 10 == 0) persistStudyTime();
                         clockHandler.postDelayed(this, 1000);
                     }
                 };
@@ -298,6 +284,11 @@ public class MainActivity extends AppCompatActivity {
             watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_CHECK_INTERVAL_MS);
 
             updateBatteryStatusText();
+
+            // 📜 이용약관 및 개인정보 처리방침 — 웹사이트와 동일한 최신 정책 페이지를 연다.
+            if (tvPolicy != null) {
+                tvPolicy.setOnClickListener(v -> showPolicyDialog());
+            }
 
             // ⛔ 상단 상태 바 종료 버튼 — 관리자 비밀번호 확인 후 앱 종료
             if (ivQuit != null) {
@@ -368,6 +359,15 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 homeFloatingButton.setVisibility(View.GONE);
+                homeFloatingButton.setOnTouchListener((v, event) -> {
+                    if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                        v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start();
+                    } else if (event.getAction() == MotionEvent.ACTION_UP
+                            || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
+                    }
+                    return false;
+                });
                 homeFloatingButton.setOnClickListener(v -> {
                     webView.loadUrl("https://u2mkst.github.io/home");
                 });
@@ -577,8 +577,10 @@ public class MainActivity extends AppCompatActivity {
 
                     // 📊 유투엠 보고서 목록을 열었을 때만 화면에 표시된 보고서 수치를 추출한다.
                     // 로그인/세션을 새로 만들거나 백그라운드에서 주기적으로 수집하지 않는다.
-                    if (url.startsWith("https://study.u2math.co.kr/Report/List")) {
+                    if (isReportPage(url)) {
                         injectU2MReportExtraction(view);
+                    } else if (isHubPage(url)) {
+                        publishReport(view);
                     }
 
                     // 🔑 계정 주입 및 자동 로그인 실행
@@ -954,6 +956,25 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+
+    // 📜 서비스 정책은 웹과 앱에서 동일한 공개 페이지를 사용한다.
+    private void showPolicyDialog() {
+        final String[] labels = {"이용약관", "개인정보 처리방침"};
+        final String[] urls = {
+                "https://u2mkst.github.io/home/terms.html",
+                "https://u2mkst.github.io/home/privacy.html"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("서비스 정책")
+                .setItems(labels, (dialog, which) -> {
+                    if (webView != null && which >= 0 && which < urls.length) {
+                        webView.loadUrl(urls[which]);
+                    }
+                })
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
     // 🔵 블루투스도 네트워크와 같은 이유로 시스템 설정 대신 앱 안에서 상태를 보여준다.
     private void showBluetoothDialog() {
         StringBuilder sb = new StringBuilder();
@@ -1030,49 +1051,6 @@ public class MainActivity extends AppCompatActivity {
                 .setMessage(sb.toString().trim())
                 .setPositiveButton("확인", null)
                 .show();
-    }
-
-    // ⏱️ 오늘 공부(접속) 시간 ------------------------------------------------
-    private String todayDateKey() {
-        return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(new java.util.Date());
-    }
-
-    private void loadStudyTimeForToday() {
-        studyDateKey = todayDateKey();
-        SharedPreferences prefs = getSharedPreferences(STUDY_PREFS, Context.MODE_PRIVATE);
-        String savedDate = prefs.getString(STUDY_KEY_DATE, "");
-        studySecondsToday = studyDateKey.equals(savedDate) ? prefs.getLong(STUDY_KEY_SECONDS, 0) : 0;
-        if (tvStudyTime != null) tvStudyTime.setText(formatStudyTime(studySecondsToday));
-    }
-
-    // 1초 틱마다 호출 — 날짜가 바뀌었으면(자정을 넘겼으면) 0부터 다시 센다.
-    private void tickStudyTime() {
-        if (tvStudyTime == null) return;
-        String nowKey = todayDateKey();
-        if (!nowKey.equals(studyDateKey)) {
-            studyDateKey = nowKey;
-            studySecondsToday = 0;
-        }
-        studySecondsToday++;
-        tvStudyTime.setText(formatStudyTime(studySecondsToday));
-    }
-
-    private void persistStudyTime() {
-        try {
-            getSharedPreferences(STUDY_PREFS, Context.MODE_PRIVATE).edit()
-                    .putString(STUDY_KEY_DATE, studyDateKey)
-                    .putLong(STUDY_KEY_SECONDS, studySecondsToday)
-                    .apply();
-        } catch (Exception e) {
-            Log.e(TAG, "공부 시간 저장 실패: " + e.getMessage());
-        }
-    }
-
-    private String formatStudyTime(long totalSeconds) {
-        long h = totalSeconds / 3600;
-        long m = (totalSeconds % 3600) / 60;
-        long s = totalSeconds % 60;
-        return String.format(java.util.Locale.getDefault(), "⏱ %d:%02d:%02d", h, m, s);
     }
 
     // 🔋 상단 상태 바의 배터리 표시를 현재 잔량으로 초기화
@@ -1397,7 +1375,6 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         Toast.makeText(this, "보안 규정상 캡처 및 화면 녹화를 할 수 없습니다.", Toast.LENGTH_SHORT).show();
-        persistStudyTime(); // 갑자기 종료돼도 지금까지 쌓인 공부 시간은 남도록
     }
 
     private void showEmergencyDiagnosticScreen(Exception e) {
@@ -1438,7 +1415,8 @@ public class MainActivity extends AppCompatActivity {
     private void executeSessionClear() {
         savedU2mId = ""; savedPhone = ""; savedMathflatPw = ""; savedStudentPhone = "";
         // 사용자/세션을 정리할 때 이전 학생의 보고서 캐시도 함께 삭제한다.
-        getSharedPreferences("kst_u2m_report", MODE_PRIVATE).edit().clear().apply();
+        reportOwner = "";
+        reportPayload = "";
         try {
             CookieManager cookieManager = CookieManager.getInstance();
             cookieManager.removeAllCookies(value -> { if (value) cookieManager.flush(); });
@@ -1515,12 +1493,25 @@ public class MainActivity extends AppCompatActivity {
 
     // 📊 로그인된 유투엠 보고서 목록 DOM에서 표시 중인 데이터만 추출한다.
     // 원본 HTML, 비밀번호, 쿠키는 저장하지 않는다.
+    private boolean isReportPage(String url) {
+        return url != null && url.split("[?#]", 2)[0].matches("https://study[.]u2math[.]co[.]kr/Report/List/?");
+    }
+
+    private boolean isHubPage(String url) {
+        if (url == null) return false;
+        String path = url.split("[?#]", 2)[0];
+        return path.equals("https://u2mkst.github.io/home/") || path.equals("https://u2mkst.github.io/home/index.html");
+    }
+
     private void injectU2MReportExtraction(WebView view) {
+        final String owner = savedU2mId;
+        if (owner == null || owner.isEmpty()) return;
         String js = "(function() {" +
                 "try {" +
-                "  if (window.__kstU2mReportExtractionStarted) return;" +
-                "  window.__kstU2mReportExtractionStarted = true;" +
-                "  var cards = Array.prototype.slice.call(document.querySelectorAll('.card_wrap'));" +
+                "  if(location.origin!=='https://study.u2math.co.kr' || !['/Report/List', '/Report/List/'].includes(location.pathname)) return null;" +
+                "  var list=document.querySelector('.course_list');" +
+                "  if(!list) return {status:'structure_changed',reports:[]};" +
+                "  var cards=Array.from(list.querySelectorAll('.card_wrap'));" +
                 "  function text(root, selector) {" +
                 "    var el = root.querySelector(selector);" +
                 "    return el ? (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim() : null;" +
@@ -1534,8 +1525,8 @@ public class MainActivity extends AppCompatActivity {
                 "  }" +
                 "  var reports = cards.map(function(card) {" +
                 "    return {" +
-                "      courseName: text(card, '.card_tit .tit') || text(card, '.tit')," +
-                "      period: text(card, '.sep')," +
+                "      courseName: text(card, '.card_tit .tit')," +
+                "      period: text(card, '.card_tit .sep')," +
                 "      achievement: percent(text(card, '.achv_level .num'))," +
                 "      completion: percent(text(card, '.com_level .num'))" +
                 "    };" +
@@ -1543,16 +1534,31 @@ public class MainActivity extends AppCompatActivity {
                 "  var result = {" +
                 "    status: reports.length ? 'ok' : (cards.length ? 'structure_changed' : 'empty')," +
                 "    reports: reports," +
-                "    source: location.pathname + location.search," +
                 "    fetchedAt: new Date().toISOString()" +
                 "  };" +
-                "  if (window.AndroidApp && typeof window.AndroidApp.saveU2MReportData === 'function') {" +
-                "    window.AndroidApp.saveU2MReportData(JSON.stringify(result));" +
-                "  }" +
-                "} catch (e) {" +
-                "  try { if (window.AndroidApp) window.AndroidApp.saveU2MReportData(JSON.stringify({status:'error',reports:[],message:String(e)})); } catch (_) {}" +
-                "}" +
+                "  return result;" +
+                "} catch (e) { return null; }" +
                 "})();";
+        view.evaluateJavascript(js, result -> {
+            if (!owner.equals(savedU2mId) || !isReportPage(view.getUrl())) return;
+            try {
+                reportPayload = new org.json.JSONObject(result).toString();
+                reportOwner = owner;
+            } catch (org.json.JSONException ignored) { }
+        });
+    }
+
+    private void publishReport(WebView view) {
+        String owner = savedU2mId;
+        if (owner == null || owner.isEmpty()) return;
+        String data = owner.equals(reportOwner) && !reportPayload.isEmpty()
+                ? reportPayload : "{\"status\":\"empty\",\"reports\":[]}";
+        String js = "(function(){if(location.origin!=='https://u2mkst.github.io'||" +
+                "!['/home/','/home/index.html'].includes(location.pathname))return;" +
+                "const owner=" + toJsStringLiteral(owner) + ";" +
+                "if(localStorage.getItem('u2m_id')!==owner)return;" +
+                "window.kstU2MReport={owner,payload:JSON.parse(" + toJsStringLiteral(data) + ")};" +
+                "window.dispatchEvent(new Event('kst-u2m-report'));})();";
         view.evaluateJavascript(js, null);
     }
 
@@ -1657,50 +1663,15 @@ public class MainActivity extends AppCompatActivity {
         public void loginToU2M(String u2mId, String phone, String mathflatPw) { loginToU2M(u2mId, phone, mathflatPw, ""); }
         @JavascriptInterface
         public void loginToU2M(String u2mId, String phone, String mathflatPw, String studentPhone) {
+            if (!java.util.Objects.equals(savedU2mId, u2mId)) {
+                reportOwner = "";
+                reportPayload = "";
+            }
             savedU2mId = u2mId; savedPhone = phone; savedMathflatPw = mathflatPw; savedStudentPhone = studentPhone;
+            runOnUiThread(() -> { if (webView != null && isHubPage(webView.getUrl())) publishReport(webView); });
         }
         @JavascriptInterface
         public void logoutAll() { executeSessionClear(); }
-
-        // 유투엠 보고서 페이지에서 추출한 최소 데이터만 앱 내부에 보관한다.
-        // 현재 URL을 확인해 유투엠 보고서 페이지 외의 출처에서 저장하지 못하게 한다.
-        @JavascriptInterface
-        public void saveU2MReportData(String json) {
-            String currentUrl = webView != null ? webView.getUrl() : null;
-            if (currentUrl == null || !currentUrl.startsWith("https://study.u2math.co.kr/Report/List")) return;
-            try {
-                org.json.JSONObject payload = new org.json.JSONObject(json == null ? "{}" : json);
-                String status = payload.optString("status");
-                if (!"ok".equals(status) && !"empty".equals(status) && !"structure_changed".equals(status)) return;
-                org.json.JSONArray reports = payload.optJSONArray("reports");
-                if ("ok".equals(status) && (reports == null || reports.length() == 0)) return;
-                getSharedPreferences("kst_u2m_report", MODE_PRIVATE)
-                        .edit()
-                        .putString("reports_json", payload.toString())
-                        .putLong("saved_at", System.currentTimeMillis())
-                        .apply();
-                if ("ok".equals(status)) {
-                    final int reportCount = reports.length();
-                    runOnUiThread(() -> Toast.makeText(MainActivity.this,
-                            "유투엠 보고서 " + reportCount + "건을 불러왔어요.",
-                            Toast.LENGTH_SHORT).show());
-                }
-            } catch (Exception ignored) {
-                // 잘못된 DOM/JSON은 저장하지 않는다.
-            }
-        }
-
-        // KST HUB 화면에서만 캐시된 보고서를 읽을 수 있게 한다.
-        @JavascriptInterface
-        public String getU2MReportData() {
-            String currentUrl = webView != null ? webView.getUrl() : null;
-            if (currentUrl == null || !currentUrl.startsWith("https://u2mkst.github.io/home")) {
-                return "{\"status\":\"forbidden\",\"reports\":[]}";
-            }
-            String cached = getSharedPreferences("kst_u2m_report", MODE_PRIVATE)
-                    .getString("reports_json", null);
-            return cached != null ? cached : "{\"status\":\"empty\",\"reports\":[]}";
-        }
 
         @JavascriptInterface
         public void reportScrollTop(boolean atTop) {
@@ -1738,8 +1709,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        persistStudyTime();
-
         try {
             if (screenOffReceiver != null) unregisterReceiver(screenOffReceiver);
             if (headsetPlugReceiver != null) unregisterReceiver(headsetPlugReceiver);
