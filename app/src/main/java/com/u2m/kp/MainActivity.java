@@ -14,8 +14,6 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.LayerDrawable;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -32,8 +30,6 @@ import android.os.Looper;
 import android.os.Process;
 import android.provider.Settings;
 import android.util.Log;
-import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -63,7 +59,6 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
-import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
@@ -99,12 +94,10 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefreshLayout;
-    private Button homeFloatingButton;
 
     // 📶 얇은 상단 상태 바 (시각 / 배터리 / 네트워크 / 종료)
     private TextView tvClock;
     private TextView tvBattery;
-    private TextView tvPolicy;
     private ImageView ivBattery;
     private ImageView ivNetworkStatus;
     private ImageView ivQuit;
@@ -181,7 +174,6 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isPendingScreenOffLogout = false;
     private boolean isLowBatteryWarned = false;
-    private boolean isHomeButtonHidden = false; // 길게 눌러 숨김 — 새로고침 전까지 유지
     private boolean isShowingNetworkErrorPage = false;
 
     @Override
@@ -222,10 +214,8 @@ public class MainActivity extends AppCompatActivity {
 
             webView = findViewById(R.id.webView);
             swipeRefreshLayout = findViewById(R.id.swipeRefreshLayout);
-            homeFloatingButton = findViewById(R.id.btnHome);
             tvClock = findViewById(R.id.tvClock);
             tvBattery = findViewById(R.id.tvBattery);
-            tvPolicy = findViewById(R.id.tvPolicy);
             ivBattery = findViewById(R.id.ivBattery);
             ivNetworkStatus = findViewById(R.id.ivNetworkStatus);
             ivQuit = findViewById(R.id.ivQuit);
@@ -248,7 +238,8 @@ public class MainActivity extends AppCompatActivity {
                     @Override
                     public void run() {
                         java.util.Date now = new java.util.Date();
-                        tvClock.setText("K&P · " + dateFormat.format(now) + " " + timeFormat.format(now));
+                        if (activeTab == 0) syncTheme();
+                        tvClock.setText(dateFormat.format(now) + " " + timeFormat.format(now));
                         clockHandler.postDelayed(this, 1000);
                     }
                 };
@@ -284,9 +275,7 @@ public class MainActivity extends AppCompatActivity {
             updateBatteryStatusText();
 
             // 📜 이용약관 및 개인정보 처리방침 — 웹사이트와 동일한 최신 정책 페이지를 연다.
-            if (tvPolicy != null) {
-                tvPolicy.setOnClickListener(v -> showPolicyDialog());
-            }
+
 
             // ⛔ 상단 상태 바 종료 버튼 — 관리자 비밀번호 확인 후 앱 종료
             if (ivQuit != null) {
@@ -315,7 +304,6 @@ public class MainActivity extends AppCompatActivity {
             if (swipeRefreshLayout != null) {
                 swipeRefreshLayout.setOnRefreshListener(() -> {
                     if (webView != null) {
-                        isHomeButtonHidden = false;
                         webView.reload();
                     }
                 });
@@ -327,59 +315,33 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
-            // 🏠 플로팅 홈 버튼 클릭 시 세션 유지 이동
-            if (homeFloatingButton != null) {
-                homeFloatingButton.setText("");
-                homeFloatingButton.setGravity(Gravity.CENTER);
-
-                Drawable buttonBg = ContextCompat.getDrawable(this, R.drawable.bg_home_button);
-                Drawable homeIcon = ContextCompat.getDrawable(this, R.drawable.ic_home);
-
-                if (buttonBg != null && homeIcon != null) {
-                    DrawableCompat.setTint(homeIcon, Color.WHITE);
-                    Drawable[] layers = new Drawable[]{buttonBg, homeIcon};
-                    LayerDrawable layerDrawable = new LayerDrawable(layers);
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        layerDrawable.setLayerGravity(1, Gravity.CENTER);
-                    } else {
-                        layerDrawable.setLayerInset(1, 0, 0, 0, 0);
+            // 상단 서비스 탭
+            findViewById(R.id.tabStudent).setOnLongClickListener(v -> {
+                showPolicyDialog();
+                return true;
+            });
+            for (int i = 0; i < tabIds.length; i++) {
+                final int target = i;
+                findViewById(tabIds[i]).setOnClickListener(v -> {
+                    if (target != 0 && !studentSignedIn) return;
+                    v.animate().cancel();
+                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70)
+                            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(110).start()).start();
+                    if (target == 0 && !studentSignedIn) {
+                        String currentUrl = webView.getUrl();
+                        Uri page = currentUrl == null ? Uri.EMPTY : Uri.parse(currentUrl);
+                        if ("https".equals(page.getScheme()) && "u2mkst.github.io".equalsIgnoreCase(page.getHost())
+                                && ("/home/login".equals(page.getPath()) || "/home/login.html".equals(page.getPath()))) {
+                            webView.evaluateJavascript("document.querySelector('#guestPanel:not(.hidden) .guest-back')?.click()", null);
+                        } else {
+                            webView.loadUrl("https://u2mkst.github.io/home/login");
+                        }
+                        return;
                     }
-
-                    homeFloatingButton.setBackground(layerDrawable);
-                    homeFloatingButton.setCompoundDrawablesWithIntrinsicBounds(null, null, null, null);
-
-                    // 🌟 기본 검은 그림자 대신 버튼 색과 어울리는 파란빛 그림자
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        homeFloatingButton.setOutlineAmbientShadowColor(Color.parseColor("#004BBF"));
-                        homeFloatingButton.setOutlineSpotShadowColor(Color.parseColor("#004BBF"));
-                    }
-                }
-
-                homeFloatingButton.setVisibility(View.GONE);
-                homeFloatingButton.setOnTouchListener((v, event) -> {
-                    if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                        v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start();
-                    } else if (event.getAction() == MotionEvent.ACTION_UP
-                            || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
-                    }
-                    return false;
-                });
-                homeFloatingButton.setOnClickListener(v -> {
-                    webView.loadUrl("https://u2mkst.github.io/home");
-                });
-
-                // 🙈 길게 누르면 숨김 — 새로고침(당겨서 새로고침 / 네트워크 재연결 자동 새로고침)
-                // 전까지는 계속 숨겨져 있는다.
-                homeFloatingButton.setOnLongClickListener(v -> {
-                    isHomeButtonHidden = true;
-                    homeFloatingButton.setVisibility(View.GONE);
-                    Toast.makeText(this, "홈 버튼을 숨겼습니다. 새로고침하면 다시 나타납니다.", Toast.LENGTH_SHORT).show();
-                    return true;
+                    if (activeTab != target) webView.loadUrl(tabUrls[target]);
                 });
             }
-
+            paintTabs();
             // 🌐 웹뷰 고급 환경 설정
             WebSettings webSettings = webView.getSettings();
             webSettings.setJavaScriptEnabled(true);
@@ -427,10 +389,6 @@ public class MainActivity extends AppCompatActivity {
                         }
                     }
 
-                    if (url.contains("swgwanggyo.u2math.co.kr/Main/Iu2mfc")) {
-                        view.loadUrl("https://swgwanggyo.u2math.co.kr/Mypage/MyMenu/");
-                        return true;
-                    }
 
                     // 🔒 유투엠은 로그인 직후 학원 전용 서브도메인으로 "http://" 주소를 내려준다
                     // (예: http://swgwanggyo.u2math.co.kr/Login/Go?info=...). 이 앱은
@@ -540,7 +498,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                     super.doUpdateVisitedHistory(view, url, isReload);
-                    checkAndToggleHomeButton(url);
+                    updateTabs(url);
                 }
 
                 @Override
@@ -560,12 +518,18 @@ public class MainActivity extends AppCompatActivity {
 
                     injectHeartbeatBridge(view);
                     injectScrollBridge(view);
-                    checkAndToggleHomeButton(url);
+                    updateTabs(url);
                     if (url == null) return;
 
-                    if (url.contains("swgwanggyo.u2math.co.kr/Main/Iu2mfc")) {
-                        view.loadUrl("https://swgwanggyo.u2math.co.kr/Mypage/MyMenu/");
-                        return;
+
+                    Uri destination = Uri.parse(url);
+                    if (openStudyMenu && "https".equals(destination.getScheme())
+                            && "swgwanggyo.u2math.co.kr".equalsIgnoreCase(destination.getHost())
+                            && "/Mypage/MyMenu".equalsIgnoreCase(destination.getPath().replaceFirst("/$", ""))) {
+                        openStudyMenu = false;
+                        view.evaluateJavascript("(() => {if(location.origin !== 'https://swgwanggyo.u2math.co.kr' || !/^[/]Mypage[/]MyMenu[/]?$/i.test(location.pathname)) return;"
+                                + "const link = Array.from(document.querySelectorAll('.study_wrap li > a')).find(a => a.textContent.trim() === '유투엠');"
+                                + "if(link && !link.matches('[disabled],[aria-disabled=true]') && link.getClientRects().length) link.click();})()", null);
                     }
 
                     // 🍪 쿠키 플러시 (세션 동기화 유지)
@@ -769,7 +733,6 @@ public class MainActivity extends AppCompatActivity {
                             updateNetworkStatusIcon();
                             if (webView != null && isShowingNetworkErrorPage) {
                                 Toast.makeText(MainActivity.this, "📶 인터넷이 재연결되었습니다. 페이지를 새로고칩니다.", Toast.LENGTH_SHORT).show();
-                                isHomeButtonHidden = false;
                                 webView.reload();
                             }
                         });
@@ -1510,17 +1473,89 @@ public class MainActivity extends AppCompatActivity {
         view.evaluateJavascript(jsCode, null);
     }
 
-    private void checkAndToggleHomeButton(String url) {
-        if (url == null || homeFloatingButton == null) return;
-        if (isHomeButtonHidden) return; // 새로고침 전까지는 사용자가 숨긴 상태를 유지
+    private final int[] tabIds = {R.id.tabStudent, R.id.tabU2m, R.id.tabMathflat};
+    private final String[] tabUrls = {"https://u2mkst.github.io/home/",
+            "https://swgwanggyo.u2math.co.kr/Login/Index", "https://student.mathflat.com/"};
+    private boolean openStudyMenu;
+    private int activeTab = -1;
+    private boolean studentSignedIn;
+    private boolean darkBar;
 
+    private void updateTabs(String url) {
+        if (url == null) return;
         Uri uri = Uri.parse(url);
-        String path = uri.getPath();
+        String host = uri.getHost();
+        if (host == null) return;
+        boolean academy = "u2mkst.github.io".equalsIgnoreCase(host);
+        if (academy || !host.endsWith(".u2math.co.kr")) openStudyMenu = false;
+        else if ("/Login/Index".equalsIgnoreCase(uri.getPath()) || "/Login/Index/".equalsIgnoreCase(uri.getPath())) openStudyMenu = true;
+        activeTab = academy ? 0 : host.endsWith(".u2math.co.kr") ? 1
+                : host.endsWith(".mathflat.com") || host.endsWith(".mathflat.co.kr") ? 2 : -1;
+        if (academy && uri.getPath() != null && uri.getPath().startsWith("/home/login")) {
+            studentSignedIn = false;
+            darkBar = false;
+        }
+        paintTabs();
+        syncTheme();
+    }
 
-        boolean isExactHomePage = (path != null && (path.equals("/home") || path.equals("/home/")));
-        boolean shouldHideButton = url.contains("u2mkst.github.io") && isExactHomePage;
+    private void syncTheme() {
+        if (webView == null || activeTab != 0) return;
+        String url = webView.getUrl();
+        if (url == null || !"u2mkst.github.io".equalsIgnoreCase(Uri.parse(url).getHost())) return;
+        String path = Uri.parse(url).getPath();
+        if (!"/home/".equals(path) && !"/home".equals(path) && !"/home/index.html".equals(path)) return;
+        webView.evaluateJavascript("(() => {try {return auth.currentUser ? (document.documentElement.getAttribute('data-theme') === 'dark' ? 2 : 1) : 0;} catch(e) {return 0;}})()", result -> {
+            if (isDestroyed() || isFinishing() || webView == null || !url.equals(webView.getUrl())) return;
+            boolean signedIn = "1".equals(result) || "2".equals(result);
+            boolean dark = "2".equals(result);
+            if (darkBar != dark || studentSignedIn != signedIn) {
+                studentSignedIn = signedIn;
+                darkBar = dark;
+                paintTabs();
+            }
+        });
+    }
 
-        runOnUiThread(() -> homeFloatingButton.setVisibility(shouldHideButton ? View.GONE : View.VISIBLE));
+    private void paintTabs() {
+        int ink = Color.parseColor(darkBar ? "#F2F4F6" : "#191F28");
+        int accent = Color.parseColor("#004BBF");
+        View bar = findViewById(R.id.topStatusBar);
+        bar.setBackgroundColor(darkBar ? Color.parseColor("#15171C") : Color.WHITE);
+        if (tvClock != null) {
+            tvClock.setTextColor(ink);
+            android.graphics.drawable.Drawable mark = tvClock.getCompoundDrawablesRelative()[0];
+            if (mark != null) {
+                mark.mutate();
+                if (darkBar) mark.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[]{
+                    -1,0,0,0,255, 0,-1,0,0,255, 0,0,-1,0,255, 0,0,0,1,0}));
+                else mark.clearColorFilter();
+            }
+        }
+        if (tvBattery != null) tvBattery.setTextColor(ink);
+        for (int key : new int[]{R.id.ivNetworkStatus, R.id.ivBattery, R.id.ivQrScan, R.id.ivBluetooth, R.id.ivQuit}) {
+            android.widget.ImageView icon = findViewById(key);
+            icon.setImageTintList(android.content.res.ColorStateList.valueOf(ink));
+        }
+        for (int i = 0; i < tabIds.length; i++) {
+            TextView tab = findViewById(tabIds[i]);
+            tab.setVisibility(i == 0 || studentSignedIn || i == activeTab ? View.VISIBLE : View.GONE);
+            boolean selected = i == activeTab;
+            tab.setSelected(selected);
+            tab.setTextColor(selected ? (darkBar ? Color.WHITE : accent) : Color.parseColor(darkBar ? "#B0BAC5" : "#86868B"));
+
+            tab.setBackground(null);
+            if (selected) {
+                android.graphics.drawable.GradientDrawable line = new android.graphics.drawable.GradientDrawable();
+                line.setColor(accent);
+                int unit = Math.round(getResources().getDisplayMetrics().density * 3);
+                android.graphics.drawable.LayerDrawable layer = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{line});
+
+                layer.setLayerGravity(0, android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+                layer.setLayerSize(0, unit * 18, unit);
+                tab.setBackground(layer);
+            }
+        }
     }
 
     private void hideSystemUI() {

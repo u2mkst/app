@@ -17,13 +17,15 @@
         <LinearLayout
             android:id="@+id/topStatusBar"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
+            android:layout_height="54dp"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:background="@color/kp_surface"
-            android:elevation="2dp"
-            android:paddingStart="14dp"
+            android:background="#FFFFFF"
+            android:elevation="0dp"
+            android:paddingStart="6dp"
             android:paddingEnd="8dp">
+
+
 
             <TextView
                 android:id="@+id/tvClock"
@@ -32,13 +34,49 @@
                 android:layout_weight="1"
                 android:gravity="center_vertical"
                 android:includeFontPadding="false"
-                android:text="K&amp;P · 00:00"
+                android:drawableStart="@drawable/kst_clock" android:drawablePadding="10dp" android:text="00:00"
                 android:textColor="@color/kp_text"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end" />
 
+            <TextView
+                android:id="@+id/tabStudent"
+                android:layout_width="88dp"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="K&amp;P"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground" />
+
+            <TextView
+                android:id="@+id/tabU2m" android:visibility="gone"
+                android:layout_width="88dp"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="유투엠"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground" />
+
+            <TextView
+                android:id="@+id/tabMathflat" android:visibility="gone"
+                android:layout_width="88dp"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:text="매쓰플랫"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground" />
+            <Space android:layout_width="0dp" android:layout_weight="1" android:layout_height="1dp" />
             <ImageView
                 android:id="@+id/ivNetworkStatus"
                 android:layout_width="40dp"
@@ -106,19 +144,7 @@
                 android:contentDescription="블루투스 상태"
                 app:tint="@color/kp_icon" />
 
-            <TextView
-                android:id="@+id/tvPolicy"
-                android:layout_width="42dp"
-                android:layout_height="40dp"
-                android:gravity="center"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:clickable="true"
-                android:focusable="true"
-                android:text="정책"
-                android:textColor="@color/kp_icon"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:contentDescription="이용약관 및 개인정보 처리방침" />
+
 
             <ImageView
                 android:id="@+id/ivQuit"
@@ -147,20 +173,5 @@
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
     </LinearLayout>
-
-    <Button
-        android:id="@+id/btnHome"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="20dp"
-        android:text=""
-        android:contentDescription="홈으로 가기"
-        android:gravity="center"
-        android:padding="0dp"
-        android:includeFontPadding="false"
-        android:background="@drawable/bg_home_button"
-        app:backgroundTint="@null"
-        android:elevation="6dp" />
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>
