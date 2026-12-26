@@ -1004,36 +1004,58 @@ public class MainActivity extends AppCompatActivity {
 
     // 🆕 u2mkst/app의 최신 GitHub Release와 현재 앱 버전을 비교해 업데이트 여부를 표시.
     // 다르면 "업데이트" 버튼을 노출하고, 누르면 바로 최신 apk 다운로드를 시작한다.
+    private String readPublishedVersion(String endpoint, String field) throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(endpoint).openConnection();
+        try {
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "KST-Android/" + getAppVersionName());
+            int status = conn.getResponseCode();
+            if (status != 200) throw new java.io.IOException("HTTP " + status);
+            StringBuilder json = new StringBuilder();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(conn.getInputStream(), "UTF-8"))) {
+                String line;
+                while ((line = reader.readLine()) != null) json.append(line);
+            }
+            String version = new org.json.JSONObject(json.toString()).getString(field).trim().replaceFirst("^v", "");
+            if (!version.matches("[0-9]{1,6}([.][0-9]{1,6}){1,3}")) throw new java.io.IOException("Invalid version");
+            return version;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private void checkForAppUpdate(TextView tvUpdateStatus, Button btnUpdate) {
+        tvUpdateStatus.setText("업데이트 확인 중…");
+        btnUpdate.setVisibility(View.GONE);
         new Thread(() -> {
             String latestVersion = null;
             try {
-                java.net.URL url = new java.net.URL("https://api.github.com/repos/u2mkst/app/releases/latest");
-                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                conn.setRequestProperty("Accept", "application/vnd.github+json");
-
-                StringBuilder sb = new StringBuilder();
-                try (java.io.BufferedReader reader = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(conn.getInputStream()))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) sb.append(line);
+                latestVersion = readPublishedVersion("https://u2mkst.github.io/home/kst-version.json?t="
+                        + System.currentTimeMillis(), "version");
+            } catch (Exception primary) {
+                Log.w(TAG, "Version file unavailable: " + primary.getMessage());
+                try {
+                    latestVersion = readPublishedVersion("https://api.github.com/repos/u2mkst/app/releases/latest", "tag_name");
+                } catch (Exception fallback) {
+                    Log.w(TAG, "Release lookup failed: " + fallback.getMessage());
                 }
-                String tagName = new org.json.JSONObject(sb.toString()).optString("tag_name", "");
-                if (tagName.startsWith("v")) tagName = tagName.substring(1);
-                if (!tagName.isEmpty()) latestVersion = tagName;
-            } catch (Exception e) {
-                Log.e(TAG, "업데이트 확인 실패: " + e.getMessage());
             }
 
             final String finalLatest = latestVersion;
             runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
                 if (finalLatest == null) {
-                    tvUpdateStatus.setText("확인 실패");
+                    tvUpdateStatus.setText("업데이트 확인 실패");
+                    btnUpdate.setText("다시 시도");
+                    btnUpdate.setVisibility(View.VISIBLE);
+                    btnUpdate.setOnClickListener(v -> checkForAppUpdate(tvUpdateStatus, btnUpdate));
                     return;
                 }
-                if (finalLatest.equals(getAppVersionName())) {
+                if (!ReleaseVersion.isNewer(finalLatest, getAppVersionName())) {
                     tvUpdateStatus.setText("최신 버전");
                     btnUpdate.setVisibility(View.GONE);
                 } else {
