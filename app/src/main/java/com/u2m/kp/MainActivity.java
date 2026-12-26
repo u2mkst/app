@@ -356,12 +356,20 @@ public class MainActivity extends AppCompatActivity {
             executeSessionClear();
             webView.loadUrl("https://u2mkst.github.io/home/login");
 
-            // 🚫 뒤로가기 완전 차단 — 화면 이동은 무조건 플로팅 홈 버튼으로만 하도록 강제한다.
-            // (관리자 종료는 상단 종료 아이콘(ivQuit)으로 별도 접근 가능하므로 뒤로가기에 묶을 필요 없음)
+            // Navigate within the current tab before returning to the academy.
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
-                    Toast.makeText(MainActivity.this, "🏠 홈 버튼을 이용해 주세요.", Toast.LENGTH_SHORT).show();
+                    if (webView == null) return;
+                    if (webView.canGoBack()) {
+                        webView.goBack();
+                    } else if (screen != 0) {
+                        switchScreen(0);
+                    } else if (activeTab != 0) {
+                        findViewById(R.id.tabStudent).performClick();
+                    } else {
+                        webView.evaluateJavascript("document.querySelector('#guestPanel:not(.hidden) .guest-back')?.click()", null);
+                    }
                 }
             });
 
