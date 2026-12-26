@@ -361,10 +361,21 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void handleOnBackPressed() {
                     if (webView == null) return;
+                    if (activeTab == 1 || activeTab == 2 || screen != 0) {
+                        android.webkit.WebBackForwardList history = webView.copyBackForwardList();
+                        int index = history.getCurrentIndex();
+                        android.webkit.WebHistoryItem previous = index > 0 ? history.getItemAtIndex(index - 1) : null;
+                        if (previous == null || StudyHistory.isEntry(previous.getUrl())
+                                || StudyHistory.isEntry(webView.getUrl())) {
+                            returnToAcademy();
+                        } else {
+                            studyBackView = webView;
+                            webView.goBack();
+                        }
+                        return;
+                    }
                     if (webView.canGoBack()) {
                         webView.goBack();
-                    } else if (screen != 0) {
-                        switchScreen(0);
                     } else if (activeTab != 0) {
                         findViewById(R.id.tabStudent).performClick();
                     } else {
@@ -1311,6 +1322,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     String url = request.getUrl().toString();
+                    if (request.isForMainFrame() && redirectStudyBack(view, url)) return true;
 
                     // 🔒 [추가] 외부 시스템 설정 진입 및 외부 패키지 차단
                     if (url.startsWith("intent:") || url.startsWith("android-app:")) {
@@ -1441,6 +1453,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                     super.doUpdateVisitedHistory(view, url, isReload);
+                    if (redirectStudyBack(view, url)) return;
                     if (view != MainActivity.this.webView) return;
                     updateTabs(url);
                 }
@@ -1448,6 +1461,13 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onPageFinished(WebView view, String url) {
                     super.onPageFinished(view, url);
+                    if (view == studyBackView && view == MainActivity.this.webView) {
+                        if (StudyHistory.isEntry(url)) {
+                            returnToAcademy();
+                            return;
+                        }
+                        if (url != null && url.equals(view.getUrl())) studyBackView = null;
+                    }
                     if (view != MainActivity.this.webView) return;
 
                     if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
@@ -1517,6 +1537,27 @@ public class MainActivity extends AppCompatActivity {
             webView.addJavascriptInterface(new AndroidBridge(), "AndroidApp");
     }
 
+    private WebView studyBackView;
+
+    private boolean redirectStudyBack(WebView view, String url) {
+        if (view != studyBackView || !StudyHistory.isEntry(url)) return false;
+        view.post(() -> {
+            if (view == studyBackView && view == webView && !isFinishing() && !isDestroyed())
+                returnToAcademy();
+        });
+        return true;
+    }
+
+    private void returnToAcademy() {
+        studyBackView = null;
+        openStudyMenu = false;
+        if (screen != 0) {
+            switchScreen(0);
+        } else {
+            webView.loadUrl(studentSignedIn ? tabUrls[0] : "https://u2mkst.github.io/home/login");
+        }
+    }
+
     private final WebView[] screens = new WebView[3];
     private final long[] hiddenSince = new long[3];
     private final Runnable[] expiry = new Runnable[3];
@@ -1527,6 +1568,7 @@ public class MainActivity extends AppCompatActivity {
         if (expiry[key] != null) clockHandler.removeCallbacks(expiry[key]);
         expiry[key] = null;
         WebView old = screens[key];
+        if (old != null && old == studyBackView) studyBackView = null;
         screens[key] = null;
         if (old != null && old != webView) {
             old.stopLoading();
@@ -1542,6 +1584,7 @@ public class MainActivity extends AppCompatActivity {
             discardScreen(target);
         int previous = screen;
         WebView prior = webView;
+        studyBackView = null;
         prior.onPause();
         android.widget.FrameLayout container = findViewById(R.id.tabContainer);
         container.removeView(prior);
