@@ -309,10 +309,7 @@ public class MainActivity extends AppCompatActivity {
                 });
                 swipeRefreshLayout.setOnChildScrollUpCallback((parent, child) -> webView.canScrollVertically(-1));
 
-                if (webView != null) {
-                    webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
-                            swipeRefreshLayout.setEnabled(scrollY == 0));
-                }
+
             }
 
             // 상단 서비스 탭
@@ -338,234 +335,21 @@ public class MainActivity extends AppCompatActivity {
                         }
                         return;
                     }
-                    if (activeTab != target) webView.loadUrl(tabUrls[target]);
+                    if (activeTab == target) return;
+                    if (target == 0 || screens[target] != null &&
+                            android.os.SystemClock.elapsedRealtime() - hiddenSince[target] < TAB_LIFETIME) {
+                        switchScreen(target);
+                        return;
+                    }
+                    if (screen != 0) switchScreen(0);
+                    String action = target == 1 ? "goToU2MWithCredentials" : "handleMathflatClick";
+                    webView.evaluateJavascript("if(typeof " + action + " === 'function') " + action + "()", null);
                 });
             }
             paintTabs();
             // 🌐 웹뷰 고급 환경 설정
-            WebSettings webSettings = webView.getSettings();
-            webSettings.setJavaScriptEnabled(true);
-            webSettings.setDomStorageEnabled(true);
-            webSettings.setUseWideViewPort(true);
-            webSettings.setLoadWithOverviewMode(true);
-            webSettings.setJavaScriptCanOpenWindowsAutomatically(true);
-            webSettings.setDatabaseEnabled(true);
-            webSettings.setCacheMode(WebSettings.LOAD_DEFAULT);
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-            }
-
-            // 🍪 쿠키 허용 설정 (로그인 세션 유지)
-            CookieManager cookieManager = CookieManager.getInstance();
-            cookieManager.setAcceptCookie(true);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                cookieManager.setAcceptThirdPartyCookies(webView, true);
-            }
-
-            // 구글이 "; wv" 토큰으로 임베디드 웹뷰를 감지해 reCAPTCHA/로그인 등을 차단하므로
-            // 커스텀 문자열은 덧붙이지 않고 표준 크롬 브라우저처럼 보이도록 wv 토큰만 제거한다.
-            String defaultUserAgent = webSettings.getUserAgentString();
-            webSettings.setUserAgentString(defaultUserAgent.replace("; wv", ""));
-
-            webView.setWebChromeClient(new WebChromeClient() {
-                @Override
-                public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
-                    Log.d(TAG, "[WebConsole] " + consoleMessage.message());
-                    return true;
-                }
-            });
-
-            webView.setWebViewClient(new WebViewClient() {
-                @Override
-                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                    String url = request.getUrl().toString();
-
-                    // 🔒 [추가] 외부 시스템 설정 진입 및 외부 패키지 차단
-                    if (url.startsWith("intent:") || url.startsWith("android-app:")) {
-                        if (url.contains("com.android.settings")) {
-                            Toast.makeText(MainActivity.this, "🔒 시스템 설정 진입이 제한되어 있습니다.", Toast.LENGTH_SHORT).show();
-                            return true;
-                        }
-                    }
-
-
-                    // 🔒 유투엠은 로그인 직후 학원 전용 서브도메인으로 "http://" 주소를 내려준다
-                    // (예: http://swgwanggyo.u2math.co.kr/Login/Go?info=...). 이 앱은
-                    // usesCleartextTraffic=false라 그대로는 ERR_CLEARTEXT_NOT_PERMITTED로 막히므로,
-                    // 허용된 호스트에 한해 https로 올려서 연다(해당 호스트들은 https로도 서비스된다).
-                    if (url.startsWith("http://")) {
-                        String upgraded = "https://" + url.substring("http://".length());
-                        long now = System.currentTimeMillis();
-                        boolean loopSuspected = upgraded.equals(lastUpgradedUrl) && now - lastUpgradedAt < 3000;
-                        if (!loopSuspected && !isBlacklistedUrl(upgraded) && !isExternalUrl(upgraded)) {
-                            lastUpgradedUrl = upgraded;
-                            lastUpgradedAt = now;
-                            view.loadUrl(upgraded);
-                            return true;
-                        }
-                    }
-
-                    if (url.toLowerCase().contains(".apk")) {
-                        downloadApkFile(url);
-                        return true;
-                    }
-
-                    if (isBlacklistedUrl(url) || isExternalUrl(url)) {
-                        Toast.makeText(MainActivity.this, "보안 정책상 허용되지 않은 페이지입니다.", Toast.LENGTH_SHORT).show();
-                        return true;
-                    }
-                    view.loadUrl(url);
-                    return true;
-                }
-
-                // 🔒 잘못된(자체서명/만료/호스트 불일치) 인증서는 무조건 거부한다.
-                // proceed()로 무시하면 같은 네트워크의 공격자가 중간자 공격으로
-                // 모든 HTTPS 트래픽을 가로챌 수 있게 되므로 절대 허용하지 않는다.
-                @Override
-                public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                    Log.e(TAG, "SSL 인증서 오류로 접속 차단: " + error);
-                    Toast.makeText(MainActivity.this, "🔒 안전하지 않은 연결이라 접속을 차단했습니다.", Toast.LENGTH_SHORT).show();
-                    handler.cancel();
-                }
-
-                // 🩹 WebView 렌더러 프로세스가 (메모리 부족 등으로) 따로 죽는 경우 —
-                // 일반 크래시 핸들러로는 못 잡기 때문에 화면이 그대로 멈춰버릴 수 있다.
-                // 죽은 렌더러가 붙어있던 WebView는 재사용이 안 되므로 앱 자체를 재시작한다.
-                @Override
-                public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-                    lastRendererCrashAt = System.currentTimeMillis();
-                    Log.e(TAG, "🚨 WebView 렌더러 프로세스 종료 감지(crashed=" + detail.didCrash() + ") — 앱을 재시작합니다.");
-                    if (view != null) view.destroy();
-                    restartApp();
-                    return true;
-                }
-
-                @Override
-                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                    super.onReceivedError(view, request, error);
-
-                    if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
-                        swipeRefreshLayout.setRefreshing(false);
-                    }
-
-                    if (request.isForMainFrame()) {
-                        Log.w(TAG, "⚠️ 네트워크 끊김 감지: " + error.getDescription());
-
-                        // 🩹 화면에 이미 콘텐츠가 떠 있던 상태에서 잠깐 끊긴 거라면, 화면 전체를
-                        // 에러 페이지로 덮어써서 지우는 대신 작은 안내만 띄운다 — 재연결되면
-                        // registerNetworkCallback()의 onAvailable()이 알아서 새로고침해준다.
-                        if (hasLoadedContentOnce && !isShowingNetworkErrorPage) {
-                            Toast.makeText(MainActivity.this, "📶 인터넷 연결이 끊겼습니다. 재연결되면 자동으로 새로고침됩니다.", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-
-                        String failedUrl = request.getUrl() != null ? request.getUrl().toString() : "https://u2mkst.github.io/home";
-                        String retryUrl = failedUrl.replace("\\", "\\\\").replace("'", "\\'");
-
-                        String errorHtml = "<!DOCTYPE html>" +
-                                "<html><head><meta charset='UTF-8'>" +
-                                "<meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'>" +
-                                "<style>" +
-                                "* { margin: 0; padding: 0; box-sizing: border-box; }" +
-                                "html, body { width: 100%; height: 100%; background: #F2F4F6; " +
-                                "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Malgun Gothic', sans-serif; }" +
-                                ".wrap { width: 100vw; height: 100vh; display: flex; flex-direction: column; " +
-                                "  align-items: center; justify-content: center; padding: 24px; text-align: center; }" +
-                                ".icon { width: 56px; height: 56px; margin-bottom: 22px; }" +
-                                "h1 { font-size: 20px; font-weight: 800; color: #191F28; margin-bottom: 8px; }" +
-                                "p { font-size: 13.5px; color: #8B95A1; line-height: 1.6; margin-bottom: 30px; }" +
-                                "button { font-family: inherit; font-size: 15px; font-weight: 700; color: #FFFFFF; " +
-                                "  background: #004BBF; border: none; border-radius: 14px; padding: 14px 34px; }" +
-                                "button:active { opacity: 0.85; }" +
-                                "</style></head><body>" +
-                                "<div class='wrap'>" +
-                                "  <svg class='icon' viewBox='0 0 24 24'>" +
-                                "    <path fill='#8B95A1' fill-opacity='0.4' d='M1,14L5,14L5,20L1,20Z M7,10L11,10L11,20L7,20Z M13,6L17,6L17,20L13,20Z M19,2L23,2L23,20L19,20Z'/>" +
-                                "    <path stroke='#191F28' stroke-width='2.2' stroke-linecap='round' d='M2,21L22,3'/>" +
-                                "  </svg>" +
-                                "  <h1>네트워크 연결 실패</h1>" +
-                                "  <p>네트워크 상태를 확인한 뒤<br>다시 시도해 주세요</p>" +
-                                "  <button onclick=\"location.href='" + retryUrl + "'\">다시 시도</button>" +
-                                "</div>" +
-                                "</body></html>";
-
-                        isShowingNetworkErrorPage = true;
-                        view.loadDataWithBaseURL("https://u2mkst.github.io/", errorHtml, "text/html", "UTF-8", null);
-                    }
-                }
-
-                @Override
-                public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-                    super.doUpdateVisitedHistory(view, url, isReload);
-                    updateTabs(url);
-                }
-
-                @Override
-                public void onPageFinished(WebView view, String url) {
-                    super.onPageFinished(view, url);
-
-                    if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
-                        swipeRefreshLayout.setRefreshing(false);
-                    }
-
-                    // 오프라인 에러 페이지는 baseURL("https://u2mkst.github.io/")로만 보고되므로,
-                    // 실제 콘텐츠 경로(/home, /login 등)로 넘어간 경우에만 에러 상태를 해제한다.
-                    if (!"https://u2mkst.github.io/".equals(url)) {
-                        isShowingNetworkErrorPage = false;
-                        hasLoadedContentOnce = true;
-                    }
-
-                    injectHeartbeatBridge(view);
-                    injectScrollBridge(view);
-                    updateTabs(url);
-                    if (url == null) return;
-
-
-                    Uri destination = Uri.parse(url);
-                    if (openStudyMenu && "https".equals(destination.getScheme())
-                            && "swgwanggyo.u2math.co.kr".equalsIgnoreCase(destination.getHost())
-                            && "/Mypage/MyMenu".equalsIgnoreCase(destination.getPath().replaceFirst("/$", ""))) {
-                        openStudyMenu = false;
-                        view.evaluateJavascript("(() => {if(location.origin !== 'https://swgwanggyo.u2math.co.kr' || !/^[/]Mypage[/]MyMenu[/]?$/i.test(location.pathname)) return;"
-                                + "const link = Array.from(document.querySelectorAll('.study_wrap li > a')).find(a => a.textContent.trim() === '유투엠');"
-                                + "if(link && !link.matches('[disabled],[aria-disabled=true]') && link.getClientRects().length) link.click();})()", null);
-                    }
-
-                    // 🍪 쿠키 플러시 (세션 동기화 유지)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        CookieManager.getInstance().flush();
-                    }
-
-                    // 🔑 계정 주입 및 자동 로그인 실행
-                    boolean isAlreadyLoggedInPage = url.contains("Mypage") || url.contains("MyMenu") || url.contains("mypage");
-
-                    if (url.contains("u2math.co.kr") && !isAlreadyLoggedInPage && !savedU2mId.isEmpty() && !savedPhone.isEmpty()) {
-                        injectOriginalU2MCode(view, savedU2mId, savedPhone);
-                    } else if ((url.contains("mathflat.com") || url.contains("mathflat.co.kr")) && !url.contains("/student/")) {
-                        if (!savedStudentPhone.isEmpty() && !savedMathflatPw.isEmpty()) {
-                            injectMathflatCode(view, savedStudentPhone, savedMathflatPw);
-                        }
-                    }
-
-                    // 🎧 동영상 재생 시 이어폰 착용 여부 감지 스크립트 오버라이드
-                    String earphoneJs = "javascript:(function() {" +
-                            "    var videos = document.getElementsByTagName('video');" +
-                            "    for (var i = 0; i < videos.length; i++) {" +
-                            "        videos[i].addEventListener('play', function(e) {" +
-                            "            if (window.AndroidApp && !window.AndroidApp.isEarphonesPlugged()) {" +
-                            "                this.pause();" +
-                            "                window.AndroidApp.checkEarphonesBeforeVideo();" +
-                            "            }" +
-                            "        });" +
-                            "    }" +
-                            "})()";
-                    view.evaluateJavascript(earphoneJs, null);
-                }
-            });
-
-            // Javascript Interface 등록
-            webView.addJavascriptInterface(new AndroidBridge(), "AndroidApp");
+            screens[0] = webView;
+            configureScreen(webView);
             // 🔐 앱을 완전히 종료했다 다시 켜는 경우(화면 꺼짐이 아니라 프로세스 자체가
             // 새로 시작하는 경우)에는 화면 꺼짐 브로드캐스트가 못 잡으므로, 매 콜드 스타트마다
             // 한 번 더 세션을 정리해서 이전 사용자로 자동 로그인되는 일을 막는다.
@@ -1374,6 +1158,10 @@ public class MainActivity extends AppCompatActivity {
             WebStorage.getInstance().deleteAllData();
 
             runOnUiThread(() -> {
+                studentSignedIn = false;
+                if (screen != 0) switchScreen(0);
+                discardScreen(1);
+                discardScreen(2);
                 if (webView != null) {
                     webView.clearCache(true);
                     webView.clearFormData();
@@ -1435,7 +1223,7 @@ public class MainActivity extends AppCompatActivity {
                 "    if (idInput && pwInput && loginBtn && idInput.value === '') {" +
                 "        idInput.value = " + jsId + ";" +
                 "        pwInput.value = " + jsPw + ";" +
-                "        setTimeout(function() { loginBtn.click(); }, 200);" +
+                "        requestAnimationFrame(function() { loginBtn.click(); });" +
                 "    }" +
                 "})()";
         view.evaluateJavascript(jsCode, null);
@@ -1473,9 +1261,302 @@ public class MainActivity extends AppCompatActivity {
         view.evaluateJavascript(jsCode, null);
     }
 
+    private void configureScreen(WebView webView) {
+            webView.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+                if (v == MainActivity.this.webView && swipeRefreshLayout != null)
+                    swipeRefreshLayout.setEnabled(y == 0);
+            });
+            WebSettings webSettings = webView.getSettings();
+            webSettings.setJavaScriptEnabled(true);
+            webSettings.setDomStorageEnabled(true);
+            webSettings.setUseWideViewPort(true);
+            webSettings.setLoadWithOverviewMode(true);
+            webSettings.setJavaScriptCanOpenWindowsAutomatically(true);
+            webSettings.setDatabaseEnabled(true);
+            webSettings.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                webSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            }
+
+            // 🍪 쿠키 허용 설정 (로그인 세션 유지)
+            CookieManager cookieManager = CookieManager.getInstance();
+            cookieManager.setAcceptCookie(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                cookieManager.setAcceptThirdPartyCookies(webView, true);
+            }
+
+            // 구글이 "; wv" 토큰으로 임베디드 웹뷰를 감지해 reCAPTCHA/로그인 등을 차단하므로
+            // 커스텀 문자열은 덧붙이지 않고 표준 크롬 브라우저처럼 보이도록 wv 토큰만 제거한다.
+            String defaultUserAgent = webSettings.getUserAgentString();
+            webSettings.setUserAgentString(defaultUserAgent.replace("; wv", ""));
+
+            webView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                    Log.d(TAG, "[WebConsole] " + consoleMessage.message());
+                    return true;
+                }
+            });
+
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    String url = request.getUrl().toString();
+
+                    // 🔒 [추가] 외부 시스템 설정 진입 및 외부 패키지 차단
+                    if (url.startsWith("intent:") || url.startsWith("android-app:")) {
+                        if (url.contains("com.android.settings")) {
+                            Toast.makeText(MainActivity.this, "🔒 시스템 설정 진입이 제한되어 있습니다.", Toast.LENGTH_SHORT).show();
+                            return true;
+                        }
+                    }
+
+
+                    // 🔒 유투엠은 로그인 직후 학원 전용 서브도메인으로 "http://" 주소를 내려준다
+                    // (예: http://swgwanggyo.u2math.co.kr/Login/Go?info=...). 이 앱은
+                    // usesCleartextTraffic=false라 그대로는 ERR_CLEARTEXT_NOT_PERMITTED로 막히므로,
+                    // 허용된 호스트에 한해 https로 올려서 연다(해당 호스트들은 https로도 서비스된다).
+                    if (url.startsWith("http://")) {
+                        String upgraded = "https://" + url.substring("http://".length());
+                        long now = System.currentTimeMillis();
+                        boolean loopSuspected = upgraded.equals(lastUpgradedUrl) && now - lastUpgradedAt < 3000;
+                        if (!loopSuspected && !isBlacklistedUrl(upgraded) && !isExternalUrl(upgraded)) {
+                            lastUpgradedUrl = upgraded;
+                            lastUpgradedAt = now;
+                            view.loadUrl(upgraded);
+                            return true;
+                        }
+                    }
+
+                    if (url.toLowerCase().contains(".apk")) {
+                        downloadApkFile(url);
+                        return true;
+                    }
+
+                    if (isBlacklistedUrl(url) || isExternalUrl(url)) {
+                        Toast.makeText(MainActivity.this, "보안 정책상 허용되지 않은 페이지입니다.", Toast.LENGTH_SHORT).show();
+                        return true;
+                    }
+                    if (request.isForMainFrame() && view == screens[0] && studentSignedIn
+                            && view.getUrl() != null && "u2mkst.github.io".equalsIgnoreCase(Uri.parse(view.getUrl()).getHost())) {
+                        for (int i = 1; i < tabUrls.length; i++) {
+                            if (tabUrls[i].equals(url)) {
+                                switchScreen(i);
+                                return true;
+                            }
+                        }
+                    }
+                    view.loadUrl(url);
+                    return true;
+                }
+
+                // 🔒 잘못된(자체서명/만료/호스트 불일치) 인증서는 무조건 거부한다.
+                // proceed()로 무시하면 같은 네트워크의 공격자가 중간자 공격으로
+                // 모든 HTTPS 트래픽을 가로챌 수 있게 되므로 절대 허용하지 않는다.
+                @Override
+                public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                    Log.e(TAG, "SSL 인증서 오류로 접속 차단: " + error);
+                    Toast.makeText(MainActivity.this, "🔒 안전하지 않은 연결이라 접속을 차단했습니다.", Toast.LENGTH_SHORT).show();
+                    handler.cancel();
+                }
+
+                // 🩹 WebView 렌더러 프로세스가 (메모리 부족 등으로) 따로 죽는 경우 —
+                // 일반 크래시 핸들러로는 못 잡기 때문에 화면이 그대로 멈춰버릴 수 있다.
+                // 죽은 렌더러가 붙어있던 WebView는 재사용이 안 되므로 앱 자체를 재시작한다.
+                @Override
+                public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                    lastRendererCrashAt = System.currentTimeMillis();
+                    Log.e(TAG, "🚨 WebView 렌더러 프로세스 종료 감지(crashed=" + detail.didCrash() + ") — 앱을 재시작합니다.");
+                    if (view != null) view.destroy();
+                    restartApp();
+                    return true;
+                }
+
+                @Override
+                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                    super.onReceivedError(view, request, error);
+                    if (view != MainActivity.this.webView) return;
+
+                    if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
+                        swipeRefreshLayout.setRefreshing(false);
+                    }
+
+                    if (request.isForMainFrame()) {
+                        Log.w(TAG, "⚠️ 네트워크 끊김 감지: " + error.getDescription());
+
+                        // 🩹 화면에 이미 콘텐츠가 떠 있던 상태에서 잠깐 끊긴 거라면, 화면 전체를
+                        // 에러 페이지로 덮어써서 지우는 대신 작은 안내만 띄운다 — 재연결되면
+                        // registerNetworkCallback()의 onAvailable()이 알아서 새로고침해준다.
+                        if (hasLoadedContentOnce && !isShowingNetworkErrorPage) {
+                            Toast.makeText(MainActivity.this, "📶 인터넷 연결이 끊겼습니다. 재연결되면 자동으로 새로고침됩니다.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+
+                        String failedUrl = request.getUrl() != null ? request.getUrl().toString() : "https://u2mkst.github.io/home";
+                        String retryUrl = failedUrl.replace("\\", "\\\\").replace("'", "\\'");
+
+                        String errorHtml = "<!DOCTYPE html>" +
+                                "<html><head><meta charset='UTF-8'>" +
+                                "<meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'>" +
+                                "<style>" +
+                                "* { margin: 0; padding: 0; box-sizing: border-box; }" +
+                                "html, body { width: 100%; height: 100%; background: #F2F4F6; " +
+                                "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Malgun Gothic', sans-serif; }" +
+                                ".wrap { width: 100vw; height: 100vh; display: flex; flex-direction: column; " +
+                                "  align-items: center; justify-content: center; padding: 24px; text-align: center; }" +
+                                ".icon { width: 56px; height: 56px; margin-bottom: 22px; }" +
+                                "h1 { font-size: 20px; font-weight: 800; color: #191F28; margin-bottom: 8px; }" +
+                                "p { font-size: 13.5px; color: #8B95A1; line-height: 1.6; margin-bottom: 30px; }" +
+                                "button { font-family: inherit; font-size: 15px; font-weight: 700; color: #FFFFFF; " +
+                                "  background: #004BBF; border: none; border-radius: 14px; padding: 14px 34px; }" +
+                                "button:active { opacity: 0.85; }" +
+                                "</style></head><body>" +
+                                "<div class='wrap'>" +
+                                "  <svg class='icon' viewBox='0 0 24 24'>" +
+                                "    <path fill='#8B95A1' fill-opacity='0.4' d='M1,14L5,14L5,20L1,20Z M7,10L11,10L11,20L7,20Z M13,6L17,6L17,20L13,20Z M19,2L23,2L23,20L19,20Z'/>" +
+                                "    <path stroke='#191F28' stroke-width='2.2' stroke-linecap='round' d='M2,21L22,3'/>" +
+                                "  </svg>" +
+                                "  <h1>네트워크 연결 실패</h1>" +
+                                "  <p>네트워크 상태를 확인한 뒤<br>다시 시도해 주세요</p>" +
+                                "  <button onclick=\"location.href='" + retryUrl + "'\">다시 시도</button>" +
+                                "</div>" +
+                                "</body></html>";
+
+                        isShowingNetworkErrorPage = true;
+                        view.loadDataWithBaseURL("https://u2mkst.github.io/", errorHtml, "text/html", "UTF-8", null);
+                    }
+                }
+
+                @Override
+                public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                    super.doUpdateVisitedHistory(view, url, isReload);
+                    if (view != MainActivity.this.webView) return;
+                    updateTabs(url);
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    if (view != MainActivity.this.webView) return;
+
+                    if (swipeRefreshLayout != null && swipeRefreshLayout.isRefreshing()) {
+                        swipeRefreshLayout.setRefreshing(false);
+                    }
+
+                    // 오프라인 에러 페이지는 baseURL("https://u2mkst.github.io/")로만 보고되므로,
+                    // 실제 콘텐츠 경로(/home, /login 등)로 넘어간 경우에만 에러 상태를 해제한다.
+                    if (!"https://u2mkst.github.io/".equals(url)) {
+                        isShowingNetworkErrorPage = false;
+                        hasLoadedContentOnce = true;
+                    }
+
+                    injectHeartbeatBridge(view);
+                    injectScrollBridge(view);
+                    if (view != MainActivity.this.webView) return;
+                    updateTabs(url);
+                    if (url == null) return;
+
+
+                    Uri destination = Uri.parse(url);
+                    if (openStudyMenu && "https".equals(destination.getScheme())
+                            && "swgwanggyo.u2math.co.kr".equalsIgnoreCase(destination.getHost())
+                            && "/Mypage/MyMenu".equalsIgnoreCase(destination.getPath().replaceFirst("/$", ""))) {
+                        openStudyMenu = false;
+                        view.evaluateJavascript("(() => {if(location.origin !== 'https://swgwanggyo.u2math.co.kr' || !/^[/]Mypage[/]MyMenu[/]?$/i.test(location.pathname)) return;"
+                                + "const link = Array.from(document.querySelectorAll('.study_wrap li > a')).find(a => a.textContent.trim() === '유투엠');"
+                                + "if(link && !link.matches('[disabled],[aria-disabled=true]') && link.getClientRects().length) link.click();})()", null);
+                    }
+
+                    // 🍪 쿠키 플러시 (세션 동기화 유지)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        CookieManager.getInstance().flush();
+                    }
+
+                    // 🔑 계정 주입 및 자동 로그인 실행
+                    boolean isAlreadyLoggedInPage = url.contains("Mypage") || url.contains("MyMenu") || url.contains("mypage");
+
+                    if (url.contains("u2math.co.kr") && !isAlreadyLoggedInPage && !savedU2mId.isEmpty() && !savedPhone.isEmpty()) {
+                        injectOriginalU2MCode(view, savedU2mId, savedPhone);
+                    } else if ((url.contains("mathflat.com") || url.contains("mathflat.co.kr")) && !url.contains("/student/")) {
+                        if (!savedStudentPhone.isEmpty() && !savedMathflatPw.isEmpty()) {
+                            injectMathflatCode(view, savedStudentPhone, savedMathflatPw);
+                        }
+                    }
+
+                    // 🎧 동영상 재생 시 이어폰 착용 여부 감지 스크립트 오버라이드
+                    String earphoneJs = "javascript:(function() {" +
+                            "    var videos = document.getElementsByTagName('video');" +
+                            "    for (var i = 0; i < videos.length; i++) {" +
+                            "        videos[i].addEventListener('play', function(e) {" +
+                            "            if (window.AndroidApp && !window.AndroidApp.isEarphonesPlugged()) {" +
+                            "                this.pause();" +
+                            "                window.AndroidApp.checkEarphonesBeforeVideo();" +
+                            "            }" +
+                            "        });" +
+                            "    }" +
+                            "})()";
+                    view.evaluateJavascript(earphoneJs, null);
+                }
+            });
+
+            // Javascript Interface 등록
+            webView.addJavascriptInterface(new AndroidBridge(), "AndroidApp");
+    }
+
+    private final WebView[] screens = new WebView[3];
+    private final long[] hiddenSince = new long[3];
+    private final Runnable[] expiry = new Runnable[3];
+    private int screen;
+    private static final long TAB_LIFETIME = 30L * 60 * 1000;
+
+    private void discardScreen(int key) {
+        if (expiry[key] != null) clockHandler.removeCallbacks(expiry[key]);
+        expiry[key] = null;
+        WebView old = screens[key];
+        screens[key] = null;
+        if (old != null && old != webView) {
+            old.stopLoading();
+            old.removeJavascriptInterface("AndroidApp");
+            old.destroy();
+        }
+    }
+
+    private void switchScreen(int target) {
+        if (target == screen || target != 0 && !studentSignedIn) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (target != 0 && screens[target] != null && now - hiddenSince[target] >= TAB_LIFETIME)
+            discardScreen(target);
+        int previous = screen;
+        WebView prior = webView;
+        prior.onPause();
+        swipeRefreshLayout.removeView(prior);
+        if (previous != 0) {
+            hiddenSince[previous] = now;
+            expiry[previous] = () -> { if (screen != previous) discardScreen(previous); };
+            clockHandler.postDelayed(expiry[previous], TAB_LIFETIME);
+        }
+        if (expiry[target] != null) clockHandler.removeCallbacks(expiry[target]);
+        boolean fresh = screens[target] == null;
+        if (fresh) {
+            screens[target] = new WebView(this);
+            configureScreen(screens[target]);
+        }
+        screen = target;
+        webView = screens[target];
+        swipeRefreshLayout.addView(webView, 0, new android.view.ViewGroup.LayoutParams(-1, -1));
+        webView.onResume();
+        swipeRefreshLayout.setRefreshing(false);
+        swipeRefreshLayout.setEnabled(!webView.canScrollVertically(-1));
+        activeTab = target;
+        paintTabs();
+        if (fresh) webView.loadUrl(tabUrls[target]);
+        else updateTabs(webView.getUrl());
+    }
+
     private final int[] tabIds = {R.id.tabStudent, R.id.tabU2m, R.id.tabMathflat};
     private final String[] tabUrls = {"https://u2mkst.github.io/home/",
-            "https://swgwanggyo.u2math.co.kr/Login/Index", "https://student.mathflat.com/"};
+            "https://swgwanggyo.u2math.co.kr/Login/Index?returnUrl=/Mypage/MyMenu", "https://student.mathflat.com/"};
     private boolean openStudyMenu;
     private int activeTab = -1;
     private boolean studentSignedIn;
@@ -1492,6 +1573,10 @@ public class MainActivity extends AppCompatActivity {
         activeTab = academy ? 0 : host.endsWith(".u2math.co.kr") ? 1
                 : host.endsWith(".mathflat.com") || host.endsWith(".mathflat.co.kr") ? 2 : -1;
         if (academy && uri.getPath() != null && uri.getPath().startsWith("/home/login")) {
+            if (studentSignedIn) {
+                discardScreen(1);
+                discardScreen(2);
+            }
             studentSignedIn = false;
             darkBar = false;
         }
@@ -1509,6 +1594,10 @@ public class MainActivity extends AppCompatActivity {
             if (isDestroyed() || isFinishing() || webView == null || !url.equals(webView.getUrl())) return;
             boolean signedIn = "1".equals(result) || "2".equals(result);
             boolean dark = "2".equals(result);
+            if (studentSignedIn && !signedIn) {
+                discardScreen(1);
+                discardScreen(2);
+            }
             if (darkBar != dark || studentSignedIn != signedIn) {
                 studentSignedIn = signedIn;
                 darkBar = dark;
@@ -1521,10 +1610,11 @@ public class MainActivity extends AppCompatActivity {
         int ink = Color.parseColor(darkBar ? "#F2F4F6" : "#191F28");
         int accent = Color.parseColor("#004BBF");
         View bar = findViewById(R.id.topStatusBar);
+        findViewById(R.id.clockDivider).setBackgroundColor(Color.parseColor(darkBar ? "#40444B" : "#DDE2EA"));
         bar.setBackgroundColor(darkBar ? Color.parseColor("#15171C") : Color.WHITE);
         if (tvClock != null) {
             tvClock.setTextColor(ink);
-            android.graphics.drawable.Drawable mark = tvClock.getCompoundDrawablesRelative()[0];
+            android.graphics.drawable.Drawable mark = ((android.widget.ImageView) findViewById(R.id.kstMark)).getDrawable();
             if (mark != null) {
                 mark.mutate();
                 if (darkBar) mark.setColorFilter(new android.graphics.ColorMatrixColorFilter(new float[]{
@@ -1669,6 +1759,8 @@ public class MainActivity extends AppCompatActivity {
             e.printStackTrace();
         }
 
+        discardScreen(1);
+        discardScreen(2);
         if (clockRunnable != null) clockHandler.removeCallbacks(clockRunnable);
         watchdogHandler.removeCallbacks(watchdogRunnable);
     }
