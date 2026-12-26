@@ -175,10 +175,13 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
+            <FrameLayout android:id="@+id/tabContainer"
+                android:layout_width="match_parent" android:layout_height="match_parent">
             <android.webkit.WebView
                 android:id="@+id/webView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
+            </FrameLayout>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
     </LinearLayout>

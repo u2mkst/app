@@ -160,10 +160,10 @@ public class MainActivity extends AppCompatActivity {
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> checkAndRequestHomeApp());
 
     // 자동 로그인 계정 저장 변수
-    private String savedU2mId = "";
-    private String savedPhone = "";
-    private String savedMathflatPw = "";
-    private String savedStudentPhone = "";
+    private volatile String savedU2mId = "";
+    private volatile String savedPhone = "";
+    private volatile String savedMathflatPw = "";
+    private volatile String savedStudentPhone = "";
 
     // 시스템 브로드캐스트 리시버 및 네트워크 모니터링
     private BroadcastReceiver screenOffReceiver = null;
@@ -1220,7 +1220,7 @@ public class MainActivity extends AppCompatActivity {
                 "    var idInput = document.getElementById('input_01') || document.querySelector('input[name=\"LOGIN_ID\"]');" +
                 "    var pwInput = document.getElementById('input_02') || document.querySelector('input[name=\"LOGIN_PWD\"]');" +
                 "    var loginBtn = document.querySelector('.login_btn');" +
-                "    if (idInput && pwInput && loginBtn && idInput.value === '') {" +
+                "    if (idInput && pwInput && loginBtn && (idInput.value === '' || idInput.value === " + jsId + ") && pwInput.value === '') {" +
                 "        idInput.value = " + jsId + ";" +
                 "        pwInput.value = " + jsPw + ";" +
                 "        requestAnimationFrame(function() { loginBtn.click(); });" +
@@ -1342,13 +1342,15 @@ public class MainActivity extends AppCompatActivity {
                             && view.getUrl() != null && "u2mkst.github.io".equalsIgnoreCase(Uri.parse(view.getUrl()).getHost())) {
                         for (int i = 1; i < tabUrls.length; i++) {
                             if (tabUrls[i].equals(url)) {
-                                switchScreen(i);
+                                final int requested = i;
+                                view.post(() -> {
+                                    if (view == MainActivity.this.webView && studentSignedIn) switchScreen(requested);
+                                });
                                 return true;
                             }
                         }
                     }
-                    view.loadUrl(url);
-                    return true;
+                    return false;
                 }
 
                 // 🔒 잘못된(자체서명/만료/호스트 불일치) 인증서는 무조건 거부한다.
@@ -1474,11 +1476,14 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     // 🔑 계정 주입 및 자동 로그인 실행
-                    boolean isAlreadyLoggedInPage = url.contains("Mypage") || url.contains("MyMenu") || url.contains("mypage");
+                    String path = destination.getPath() == null ? "" : destination.getPath();
+                    boolean isAlreadyLoggedInPage = path.startsWith("/Mypage") || path.startsWith("/mypage");
+                    String serviceHost = destination.getHost();
+                    if (!"https".equals(destination.getScheme()) || serviceHost == null) return;
 
-                    if (url.contains("u2math.co.kr") && !isAlreadyLoggedInPage && !savedU2mId.isEmpty() && !savedPhone.isEmpty()) {
+                    if (Uri.parse(tabUrls[1]).getHost().equalsIgnoreCase(serviceHost) && !isAlreadyLoggedInPage && !savedU2mId.isEmpty() && !savedPhone.isEmpty()) {
                         injectOriginalU2MCode(view, savedU2mId, savedPhone);
-                    } else if ((url.contains("mathflat.com") || url.contains("mathflat.co.kr")) && !url.contains("/student/")) {
+                    } else if (Uri.parse(tabUrls[2]).getHost().equalsIgnoreCase(serviceHost) && !path.contains("/student/")) {
                         if (!savedStudentPhone.isEmpty() && !savedMathflatPw.isEmpty()) {
                             injectMathflatCode(view, savedStudentPhone, savedMathflatPw);
                         }
@@ -1530,7 +1535,8 @@ public class MainActivity extends AppCompatActivity {
         int previous = screen;
         WebView prior = webView;
         prior.onPause();
-        swipeRefreshLayout.removeView(prior);
+        android.widget.FrameLayout container = findViewById(R.id.tabContainer);
+        container.removeView(prior);
         if (previous != 0) {
             hiddenSince[previous] = now;
             expiry[previous] = () -> { if (screen != previous) discardScreen(previous); };
@@ -1544,7 +1550,8 @@ public class MainActivity extends AppCompatActivity {
         }
         screen = target;
         webView = screens[target];
-        swipeRefreshLayout.addView(webView, 0, new android.view.ViewGroup.LayoutParams(-1, -1));
+        container.addView(webView, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        webView.requestFocus();
         webView.onResume();
         swipeRefreshLayout.setRefreshing(false);
         swipeRefreshLayout.setEnabled(!webView.canScrollVertically(-1));
@@ -1705,6 +1712,12 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void loginToU2M(String u2mId, String phone, String mathflatPw, String studentPhone) {
             savedU2mId = u2mId; savedPhone = phone; savedMathflatPw = mathflatPw; savedStudentPhone = studentPhone;
+        }
+        @JavascriptInterface
+        public void prepareGuestLogin(String service, String account, String password) {
+            if (account == null || password == null || account.isEmpty() || password.isEmpty()) return;
+            if ("u2m".equals(service)) loginToU2M(account, password, "", "");
+            else if ("mathflat".equals(service)) loginToU2M("", "", password, account);
         }
         @JavascriptInterface
         public void logoutAll() { executeSessionClear(); }
