@@ -1,5 +1,11 @@
 package com.u2m.kp;
 
+import android.widget.*;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.graphics.drawable.GradientDrawable;
+
+
 import android.Manifest;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -123,7 +129,7 @@ public class MainActivity extends AppCompatActivity {
     private static final long WATCHDOG_CHECK_INTERVAL_MS = 60 * 1000;
     private volatile long lastHeartbeatAt = System.currentTimeMillis();
     private Long lastRendererCrashAt = null;
-    private boolean hasLoadedContentOnce = false;
+
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
     private final Runnable watchdogRunnable = new Runnable() {
         @Override
@@ -131,7 +137,7 @@ public class MainActivity extends AppCompatActivity {
             if (System.currentTimeMillis() - lastHeartbeatAt > WATCHDOG_TIMEOUT_MS) {
                 Log.e(TAG, "🐶 워치독: " + (WATCHDOG_TIMEOUT_MS / 60000) + "분간 응답 없음 — WebView를 새로고침합니다.");
                 lastHeartbeatAt = System.currentTimeMillis(); // 재시도 직후 곧바로 다시 발동하는 것 방지
-                if (webView != null) webView.reload();
+                if (webView != null && !localError() && !isPendingScreenOffLogout) webView.reload();
             }
             // 📶 Wi-Fi 신호 세기는 연결/해제 이벤트 없이도 계속 바뀌므로, 같은 주기로 같이 갱신한다.
             updateNetworkStatusIcon();
@@ -174,7 +180,7 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isPendingScreenOffLogout = false;
     private boolean isLowBatteryWarned = false;
-    private boolean isShowingNetworkErrorPage = false;
+
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -215,12 +221,15 @@ public class MainActivity extends AppCompatActivity {
             webView = findViewById(R.id.webView);
             swipeRefreshLayout = findViewById(R.id.swipeRefreshLayout);
             tvClock = findViewById(R.id.tvClock);
+            tvClock.setTypeface(getResources().getFont(R.font.pretendard_semibold));
+            ((TextView)findViewById(R.id.tvBattery)).setTypeface(getResources().getFont(R.font.pretendard_medium));
+            findViewById(R.id.moreActions).setOnClickListener(v -> showTools());
             tvBattery = findViewById(R.id.tvBattery);
             ivBattery = findViewById(R.id.ivBattery);
             ivNetworkStatus = findViewById(R.id.ivNetworkStatus);
-            ivQuit = findViewById(R.id.ivQuit);
-            ivQrScan = findViewById(R.id.ivQrScan);
-            ivBluetooth = findViewById(R.id.ivBluetooth);
+            ivQuit = new ImageView(this);
+            ivQrScan = new ImageView(this);
+            ivBluetooth = new ImageView(this);
 
             if (webView == null) {
                 throw new NullPointerException("❌ [XML 매칭 실패] activity_main.xml에 'webView' ID가 존재하지 않습니다.");
@@ -317,35 +326,15 @@ public class MainActivity extends AppCompatActivity {
                 showPolicyDialog();
                 return true;
             });
-            for (int i = 0; i < tabIds.length; i++) {
-                final int target = i;
-                findViewById(tabIds[i]).setOnClickListener(v -> {
-                    if (target != 0 && !studentSignedIn) return;
-                    v.animate().cancel();
-                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70)
-                            .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(110).start()).start();
-                    if (target == 0 && !studentSignedIn) {
-                        String currentUrl = webView.getUrl();
-                        Uri page = currentUrl == null ? Uri.EMPTY : Uri.parse(currentUrl);
-                        if ("https".equals(page.getScheme()) && "u2mkst.github.io".equalsIgnoreCase(page.getHost())
-                                && ("/home/login".equals(page.getPath()) || "/home/login.html".equals(page.getPath()))) {
-                            webView.evaluateJavascript("document.querySelector('#guestPanel:not(.hidden) .guest-back')?.click()", null);
-                        } else {
-                            webView.loadUrl("https://u2mkst.github.io/home/login");
-                        }
-                        return;
-                    }
-                    if (activeTab == target) return;
-                    if (target == 0 || screens[target] != null &&
-                            android.os.SystemClock.elapsedRealtime() - hiddenSince[target] < TAB_LIFETIME) {
-                        switchScreen(target);
-                        return;
-                    }
-                    if (screen != 0) switchScreen(0);
-                    String action = target == 1 ? "goToU2MWithCredentials" : "handleMathflatClick";
-                    webView.evaluateJavascript("if(typeof " + action + " === 'function') " + action + "()", null);
-                });
-            }
+            findViewById(R.id.tabStudent).setOnClickListener(v -> {
+                if (localError()) { retryPage(); return; }
+                if (screen != 0 || activeTab != 0) { returnToAcademy(); return; }
+                if (studentSignedIn) {
+                    webView.evaluateJavascript("document.querySelector('[data-view=home]')?.click();window.scrollTo(0,0)", null);
+                } else {
+                    webView.evaluateJavascript("document.querySelector('#guestPanel:not(.hidden) .guest-back')?.click()", null);
+                }
+            });
             paintTabs();
             // 🌐 웹뷰 고급 환경 설정
             screens[0] = webView;
@@ -354,12 +343,13 @@ public class MainActivity extends AppCompatActivity {
             // 새로 시작하는 경우)에는 화면 꺼짐 브로드캐스트가 못 잡으므로, 매 콜드 스타트마다
             // 한 번 더 세션을 정리해서 이전 사용자로 자동 로그인되는 일을 막는다.
             executeSessionClear();
-            webView.loadUrl("https://u2mkst.github.io/home/login");
+            startLogin();
 
             // Navigate within the current tab before returning to the academy.
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
+                    if (localError()) return;
                     if (webView == null) return;
                     if (activeTab == 1 || activeTab == 2 || screen != 0) {
                         android.webkit.WebBackForwardList history = webView.copyBackForwardList();
@@ -415,13 +405,7 @@ public class MainActivity extends AppCompatActivity {
         // 🔒 [추가] 앱 고정 모드(Lock Task) 자동 요청
         requestAppPinning();
 
-        if (isPendingScreenOffLogout) {
-            isPendingScreenOffLogout = false;
-            executeSessionClear();
-            if (webView != null) {
-                webView.loadUrl("https://u2mkst.github.io/home");
-            }
-        }
+        resumeAcademy();
     }
 
     // 🔒 [추가] 앱 고정(App Pinning) 요청 메서드
@@ -451,6 +435,12 @@ public class MainActivity extends AppCompatActivity {
                     Log.d(TAG, "🎯 [보안] 태블릿 화면 꺼짐 감지 -> 데이터 삭제 및 로그아웃 대기 플래그 세팅");
                     executeSessionClear();
                     isPendingScreenOffLogout = true;
+                    if (webView != null) {
+                        webView.stopLoading();
+                        webView.setVisibility(View.INVISIBLE);
+                    }
+                } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction()) && isPendingScreenOffLogout) {
+                    resumeAcademy();
                 }
             }
         };
@@ -515,38 +505,238 @@ public class MainActivity extends AppCompatActivity {
         IntentFilter batteryFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         IntentFilter downloadFilter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
 
-        ContextCompat.registerReceiver(this, screenOffReceiver, screenOffFilter, ContextCompat.RECEIVER_EXPORTED);
+        screenOffFilter.addAction(Intent.ACTION_SCREEN_ON);
+        ContextCompat.registerReceiver(this, screenOffReceiver, screenOffFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
         ContextCompat.registerReceiver(this, headsetPlugReceiver, headsetFilter, ContextCompat.RECEIVER_EXPORTED);
         ContextCompat.registerReceiver(this, batteryReceiver, batteryFilter, ContextCompat.RECEIVER_EXPORTED);
         ContextCompat.registerReceiver(this, downloadCompleteReceiver, downloadFilter, ContextCompat.RECEIVER_EXPORTED);
+    }
+
+private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    private int brand() { return darkBar ? 0xff91baff : 0xff004bbf; }
+    private int soft() { return darkBar ? 0xff233550 : 0xffedf4ff; }
+    private int paper() { return darkBar ? 0xff1e242f : Color.WHITE; }
+    private GradientDrawable surface(int color, int radius) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radius));
+        return bg;
+    }
+    private TextView label(String value, int size, int color, boolean title) {
+        TextView t = new TextView(this);
+        t.setText(value);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setTypeface(getResources().getFont(title ? R.font.paperlogy_semibold : R.font.pretendard_medium));
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        return t;
+    }
+    private LinearLayout stack() {
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setGravity(Gravity.CENTER_HORIZONTAL);
+        return list;
+    }
+    private TextView action(String title, boolean primary, View.OnClickListener click) {
+        TextView v = label(title, 16, primary ? Color.WHITE : brand(), false);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(20),0,dp(20),0);
+        v.setMinHeight(dp(50));
+        v.setBackground(surface(primary ? 0xff004bbf : soft(),16));
+        v.setFocusable(true);
+        v.setOnClickListener(click);
+        return v;
+    }
+    private void sheet(String title, String[] rows, int icon, String confirm, Runnable task) {
+        int ink = darkBar ? 0xfff5f8ff : 0xff142442;
+        int muted = darkBar ? 0xffb9c7dc : 0xff596e8c;
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout list = stack();
+        list.setPadding(dp(26),dp(24),dp(26),dp(22));
+        list.setBackground(surface(paper(),26));
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(icon);
+        mark.setColorFilter(brand());
+        mark.setBackground(surface(soft(),16));
+        mark.setPadding(dp(12),dp(12),dp(12),dp(12));
+        heading.addView(mark,dp(48),dp(48));
+        TextView name = label(title,22,ink,true);
+        name.setPadding(dp(13),0,0,0);
+        heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        TextView close = label("×",25,muted,false);
+        close.setContentDescription("닫기");
+        close.setGravity(Gravity.CENTER);
+        close.setFocusable(true);
+        close.setOnClickListener(v -> dialog.dismiss());
+        heading.addView(close,dp(48),dp(48));
+        list.addView(heading,-1,-2);
+        ScrollView scroller = new ScrollView(this);
+        LinearLayout body = stack();
+        body.setPadding(0,dp(14),0,dp(14));
+        scroller.addView(body);
+        list.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));
+        for (String line : rows) {
+            if (line.trim().isEmpty()) continue;
+            String[] pair = line.split(": ",2);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(48));
+            row.setPadding(dp(12),dp(7),dp(12),dp(7));
+            if (body.getChildCount()==0) row.setBackground(surface(soft(),14));
+            if (pair.length==2 && !pair[1].isEmpty()) {
+                row.addView(label(pair[0],14,muted,false),new LinearLayout.LayoutParams(0,-2,2));
+                TextView val = label(pair[1],16,body.getChildCount()==0 ? brand() : ink,false);
+                val.setGravity(Gravity.END);
+                row.addView(val,new LinearLayout.LayoutParams(0,-2,3));
+            } else {
+                row.addView(label(line,15,ink,false),-1,-2);
+            }
+            body.addView(row,-1,-2);
+        }
+        list.addView(action(confirm,true,v -> {
+            dialog.dismiss();
+            if (task!=null) task.run();
+        }),-1,-2);
+        dialog.setContentView(list);
+        android.view.Window win = dialog.getWindow();
+        win.setBackgroundDrawableResource(android.R.color.transparent);
+        dialog.show();
+        win.setLayout(Math.min(dp(438),getResources().getDisplayMetrics().widthPixels-dp(36)),
+                Math.min(dp(160+Math.min(8,body.getChildCount())*54),getResources().getDisplayMetrics().heightPixels-dp(50)));
+    }
+
+    private void showTools() {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(this,findViewById(R.id.moreActions));
+        String[] items = {"QR 스캔","블루투스","약관 및 개인정보","관리자 종료"};
+        Runnable[] events = {ivQrScan::performClick,ivBluetooth::performClick,this::showPolicyDialog,ivQuit::performClick};
+        for (int i=0;i<items.length;i++) {
+            android.text.SpannableString name = new android.text.SpannableString(items[i]);
+            name.setSpan(new android.text.style.MetricAffectingSpan() {
+                @Override public void updateDrawState(android.text.TextPaint p) { updateMeasureState(p); }
+                @Override public void updateMeasureState(android.text.TextPaint p) { p.setTypeface(getResources().getFont(R.font.pretendard_medium)); }
+            },0,name.length(),0);
+            menu.getMenu().add(0,i,i,name);
+        }
+        menu.setOnMenuItemClickListener(item -> { events[item.getItemId()].run(); return true; });
+        menu.show();
+    }
+
+    private static final String LOGIN_URL = "https://u2mkst.github.io/home/login";
+    private boolean needsLogin;
+    private boolean pageFailed;
+    private boolean localError() {
+        View layer = findViewById(R.id.localNotice);
+        return layer != null && layer.getVisibility() == View.VISIBLE;
+    }
+
+    private boolean online() {
+        ConnectivityManager cm = (ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return false;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    private void showLocalNotice() {
+        FrameLayout layer = findViewById(R.id.localNotice);
+        if (layer == null || isDestroyed()) return;
+        if (swipeRefreshLayout != null) {
+            swipeRefreshLayout.setRefreshing(false);
+            swipeRefreshLayout.setEnabled(false);
+            swipeRefreshLayout.setVisibility(View.INVISIBLE);
+        }
+        layer.removeAllViews();
+        layer.setBackgroundColor(darkBar ? 0xff141820 : 0xfff5f8fd);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout content = stack();
+        content.setGravity(Gravity.CENTER);
+        content.setPadding(dp(18),dp(24),dp(18),dp(24));
+        ImageView image = new ImageView(this);
+        image.setImageResource(R.drawable.study_friend);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        content.addView(image,Math.min(dp(310),getResources().getDisplayMetrics().widthPixels-dp(48)),dp(189));
+        boolean connected = online();
+        TextView title = label(connected ? "페이지를 열 수 없어요" : "인터넷 연결이 끊겼어요",
+                26, darkBar ? Color.WHITE : 0xff142442,true);
+        title.setPadding(0,dp(18),0,dp(10));
+        title.setGravity(Gravity.CENTER);
+        content.addView(title);
+        TextView detail = label(connected ? "잠시 후 다시 시도해 주세요." :
+                "Wi-Fi를 확인해 주세요.\n인터넷이 연결되면 자동으로 다시 시도해요.",16,
+                darkBar ? 0xffbac8df : 0xff52678a,false);
+        detail.setGravity(Gravity.CENTER);
+        detail.setLineSpacing(dp(5),1f);
+        content.addView(detail);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setPadding(0,dp(24),0,0);
+        buttons.addView(action("네트워크 정보",false,v -> showNetworkInfoDialog()));
+        buttons.addView(new Space(this),dp(10),1);
+        buttons.addView(action("다시 시도",true,v -> retryPage()));
+        content.addView(buttons);
+        scroll.addView(content);
+        layer.addView(scroll,-1,-1);
+        layer.setVisibility(View.VISIBLE);
+    }
+
+    private void retryPage() {
+        if (webView == null || isDestroyed() || isPendingScreenOffLogout) return;
+        if (!online()) {
+            showLocalNotice();
+            Toast.makeText(this,"아직 인터넷에 연결되지 않았어요.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (needsLogin) {
+            needsLogin = false;
+            webView.setVisibility(View.INVISIBLE);
+            webView.loadUrl(LOGIN_URL);
+        } else if (pageFailed) {
+            webView.reload();
+        }
+        pageFailed = false;
+        findViewById(R.id.localNotice).setVisibility(View.GONE);
+        swipeRefreshLayout.setVisibility(View.VISIBLE);
+        swipeRefreshLayout.setEnabled(true);
+    }
+
+    private void syncConnection() {
+        if (isDestroyed() || isFinishing() || webView == null || isPendingScreenOffLogout) return;
+        updateNetworkStatusIcon();
+        if (!online()) {
+            if (!localError()) showLocalNotice();
+        } else if (needsLogin || localError()) {
+            retryPage();
+        }
+    }
+
+    private void startLogin() {
+        needsLogin = true;
+        pageFailed = false;
+        webView.stopLoading();
+        syncConnection();
+    }
+
+    private void resumeAcademy() {
+        if (isPendingScreenOffLogout) {
+            isPendingScreenOffLogout = false;
+            executeSessionClear();
+            startLogin();
+        } else syncConnection();
     }
 
     private void registerNetworkCallback() {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm != null) {
-                NetworkRequest request = new NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .build();
-
                 networkCallback = new ConnectivityManager.NetworkCallback() {
-                    @Override
-                    public void onAvailable(Network network) {
-                        runOnUiThread(() -> {
-                            updateNetworkStatusIcon();
-                            if (webView != null && isShowingNetworkErrorPage) {
-                                Toast.makeText(MainActivity.this, "📶 인터넷이 재연결되었습니다. 페이지를 새로고칩니다.", Toast.LENGTH_SHORT).show();
-                                webView.reload();
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onLost(Network network) {
-                        runOnUiThread(MainActivity.this::updateNetworkStatusIcon);
-                    }
+                    private void changed() { runOnUiThread(MainActivity.this::syncConnection); }
+                    @Override public void onAvailable(Network network) { changed(); }
+                    @Override public void onLost(Network network) { changed(); }
+                    @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { changed(); }
                 };
-                cm.registerNetworkCallback(request, networkCallback);
+                cm.registerDefaultNetworkCallback(networkCallback);
             }
         } catch (Exception e) {
             Log.e(TAG, "네트워크 모니터링 등록 실패: " + e.getMessage());
@@ -684,12 +874,8 @@ public class MainActivity extends AppCompatActivity {
             sb.append("네트워크 정보를 가져오는 중 오류가 발생했습니다: ").append(e.getMessage());
         }
 
-        new AlertDialog.Builder(this)
-                .setTitle("📶 네트워크 상태")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton("Wi-Fi 재연결", (dialog, which) -> reconnectWifi())
-                .setNegativeButton("닫기", null)
-                .show();
+        sheet("네트워크 정보", sb.toString().trim().split("\n"), R.drawable.ic_network_connected,
+                "Wi-Fi 재연결", this::reconnectWifi);
     }
 
     // 📶 상단 바 네트워크 버튼의 핵심 기능 — 화면 고정 모드에서는 설정 앱으로 나가서
@@ -734,7 +920,7 @@ public class MainActivity extends AppCompatActivity {
     // 🔵 블루투스도 네트워크와 같은 이유로 시스템 설정 대신 앱 안에서 상태를 보여준다.
     private void showBluetoothDialog() {
         StringBuilder sb = new StringBuilder();
-        sb.append("⚠️ 블루투스는 선생님의 허락을 받고 사용해주세요.\n\n");
+        sb.append("블루투스는 선생님의 허락을 받고 사용해주세요.\n\n");
         try {
             android.bluetooth.BluetoothManager bluetoothManager =
                     (android.bluetooth.BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
@@ -745,7 +931,7 @@ public class MainActivity extends AppCompatActivity {
             } else if (!adapter.isEnabled()) {
                 sb.append("블루투스가 꺼져 있습니다.");
             } else {
-                sb.append("블루투스: 켜짐\n\n페어링된 기기:");
+                sb.append("블루투스: 켜짐\n페어링된 기기:");
                 try {
                     java.util.Set<android.bluetooth.BluetoothDevice> bonded = adapter.getBondedDevices();
                     if (bonded == null || bonded.isEmpty()) {
@@ -763,11 +949,7 @@ public class MainActivity extends AppCompatActivity {
             sb.append("블루투스 정보를 가져오는 중 오류가 발생했습니다: ").append(e.getMessage());
         }
 
-        new AlertDialog.Builder(this)
-                .setTitle("🔵 블루투스 상태")
-                .setMessage(sb.toString().trim())
-                .setPositiveButton("확인", null)
-                .show();
+        sheet("블루투스", sb.toString().trim().split("\n"), R.drawable.ic_bluetooth, "확인", null);
     }
 
     // 🩺 관리자 창의 "진단 정보 보기" — 태블릿까지 직접 가지 않고도 원격으로 물어봐서
@@ -1427,48 +1609,11 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     if (request.isForMainFrame()) {
-                        Log.w(TAG, "⚠️ 네트워크 끊김 감지: " + error.getDescription());
+                        Log.w(TAG, "네트워크 끊김 감지: " + error.getDescription());
 
-                        // 🩹 화면에 이미 콘텐츠가 떠 있던 상태에서 잠깐 끊긴 거라면, 화면 전체를
-                        // 에러 페이지로 덮어써서 지우는 대신 작은 안내만 띄운다 — 재연결되면
-                        // registerNetworkCallback()의 onAvailable()이 알아서 새로고침해준다.
-                        if (hasLoadedContentOnce && !isShowingNetworkErrorPage) {
-                            Toast.makeText(MainActivity.this, "📶 인터넷 연결이 끊겼습니다. 재연결되면 자동으로 새로고침됩니다.", Toast.LENGTH_LONG).show();
-                            return;
-                        }
-
-                        String failedUrl = request.getUrl() != null ? request.getUrl().toString() : "https://u2mkst.github.io/home";
-                        String retryUrl = failedUrl.replace("\\", "\\\\").replace("'", "\\'");
-
-                        String errorHtml = "<!DOCTYPE html>" +
-                                "<html><head><meta charset='UTF-8'>" +
-                                "<meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'>" +
-                                "<style>" +
-                                "* { margin: 0; padding: 0; box-sizing: border-box; }" +
-                                "html, body { width: 100%; height: 100%; background: #F2F4F6; " +
-                                "  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Malgun Gothic', sans-serif; }" +
-                                ".wrap { width: 100vw; height: 100vh; display: flex; flex-direction: column; " +
-                                "  align-items: center; justify-content: center; padding: 24px; text-align: center; }" +
-                                ".icon { width: 56px; height: 56px; margin-bottom: 22px; }" +
-                                "h1 { font-size: 20px; font-weight: 800; color: #191F28; margin-bottom: 8px; }" +
-                                "p { font-size: 13.5px; color: #8B95A1; line-height: 1.6; margin-bottom: 30px; }" +
-                                "button { font-family: inherit; font-size: 15px; font-weight: 700; color: #FFFFFF; " +
-                                "  background: #004BBF; border: none; border-radius: 14px; padding: 14px 34px; }" +
-                                "button:active { opacity: 0.85; }" +
-                                "</style></head><body>" +
-                                "<div class='wrap'>" +
-                                "  <svg class='icon' viewBox='0 0 24 24'>" +
-                                "    <path fill='#8B95A1' fill-opacity='0.4' d='M1,14L5,14L5,20L1,20Z M7,10L11,10L11,20L7,20Z M13,6L17,6L17,20L13,20Z M19,2L23,2L23,20L19,20Z'/>" +
-                                "    <path stroke='#191F28' stroke-width='2.2' stroke-linecap='round' d='M2,21L22,3'/>" +
-                                "  </svg>" +
-                                "  <h1>네트워크 연결 실패</h1>" +
-                                "  <p>네트워크 상태를 확인한 뒤<br>다시 시도해 주세요</p>" +
-                                "  <button onclick=\"location.href='" + retryUrl + "'\">다시 시도</button>" +
-                                "</div>" +
-                                "</body></html>";
-
-                        isShowingNetworkErrorPage = true;
-                        view.loadDataWithBaseURL("https://u2mkst.github.io/", errorHtml, "text/html", "UTF-8", null);
+                        if (view != MainActivity.this.webView || error.getErrorCode() == WebViewClient.ERROR_UNSUPPORTED_SCHEME) return;
+                        pageFailed = true;
+                        showLocalNotice();
                     }
                 }
 
@@ -1497,11 +1642,8 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     // 오프라인 에러 페이지는 baseURL("https://u2mkst.github.io/")로만 보고되므로,
-                    // 실제 콘텐츠 경로(/home, /login 등)로 넘어간 경우에만 에러 상태를 해제한다.
-                    if (!"https://u2mkst.github.io/".equals(url)) {
-                        isShowingNetworkErrorPage = false;
-                        hasLoadedContentOnce = true;
-                    }
+                    if (view == screens[0] && !isPendingScreenOffLogout && !needsLogin && !pageFailed && url != null && url.equals(view.getUrl())) view.setVisibility(View.VISIBLE);
+                    if (localError() && !pageFailed && !needsLogin && online()) syncConnection();
 
                     injectHeartbeatBridge(view);
                     injectScrollBridge(view);
@@ -1634,7 +1776,7 @@ public class MainActivity extends AppCompatActivity {
         else updateTabs(webView.getUrl());
     }
 
-    private final int[] tabIds = {R.id.tabStudent, R.id.tabU2m, R.id.tabMathflat};
+
     private final String[] tabUrls = {"https://u2mkst.github.io/home/",
             "https://swgwanggyo.u2math.co.kr/Login/Index?returnUrl=/Mypage/MyMenu", "https://student.mathflat.com/"};
     private boolean openStudyMenu;
@@ -1703,29 +1845,15 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (tvBattery != null) tvBattery.setTextColor(ink);
-        for (int key : new int[]{R.id.ivNetworkStatus, R.id.ivBattery, R.id.ivQrScan, R.id.ivBluetooth, R.id.ivQuit}) {
-            android.widget.ImageView icon = findViewById(key);
-            icon.setImageTintList(android.content.res.ColorStateList.valueOf(ink));
+        for (int id : new int[]{R.id.ivNetworkStatus, R.id.ivBattery, R.id.moreActions}) {
+            ((ImageView)findViewById(id)).setImageTintList(android.content.res.ColorStateList.valueOf(ink));
         }
-        for (int i = 0; i < tabIds.length; i++) {
-            TextView tab = findViewById(tabIds[i]);
-            tab.setVisibility(i == 0 || studentSignedIn || i == activeTab ? View.VISIBLE : View.GONE);
-            boolean selected = i == activeTab;
-            tab.setSelected(selected);
-            tab.setTextColor(selected ? (darkBar ? Color.WHITE : accent) : Color.parseColor(darkBar ? "#B0BAC5" : "#86868B"));
-
-            tab.setBackground(null);
-            if (selected) {
-                android.graphics.drawable.GradientDrawable line = new android.graphics.drawable.GradientDrawable();
-                line.setColor(accent);
-                int unit = Math.round(getResources().getDisplayMetrics().density * 3);
-                android.graphics.drawable.LayerDrawable layer = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{line});
-
-                layer.setLayerGravity(0, android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
-                layer.setLayerSize(0, unit * 18, unit);
-                tab.setBackground(layer);
-            }
-        }
+        TextView home = findViewById(R.id.tabStudent);
+        home.setTextColor(brand());
+        home.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(brand()));
+        GradientDrawable capsule = surface(soft(), 48);
+        capsule.setStroke(dp(1), darkBar ? 0xff34547c : 0xffccdefe);
+        home.setBackground(capsule);
     }
 
     private void hideSystemUI() {
