@@ -95,10 +95,13 @@
         </LinearLayout>
             <TextView android:id="@+id/tabStudent" android:layout_gravity="center"
                 android:layout_width="124dp" android:layout_height="48dp"
-                android:gravity="center" android:paddingHorizontal="21dp"
-                android:drawableStart="@drawable/ic_home" android:drawablePadding="6dp"
-                android:fontFamily="@font/pretendard_semibold" android:text="HOME"
-                android:contentDescription="K&amp;P 홈으로 돌아가기" android:textSize="16sp"
+                android:gravity="center" android:paddingStart="19dp" android:paddingEnd="11dp"
+                android:drawableStart="@drawable/ic_home" android:drawablePadding="8dp"
+                android:maxLines="1" android:scrollHorizontally="false"
+                android:autoSizeTextType="uniform" android:autoSizeMinTextSize="11dp"
+                android:autoSizeMaxTextSize="16sp" android:autoSizeStepGranularity="0.5dp"
+                android:fontFamily="@font/pretendard_semibold" android:text="HOME" android:textSize="16sp"
+                android:contentDescription="K&amp;P 홈으로 돌아가기"
                 android:clickable="true" android:focusable="true"/>
         </FrameLayout>
 
